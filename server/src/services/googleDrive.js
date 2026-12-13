@@ -18,8 +18,17 @@ export function getAuthUrl() {
     scope: [
       'https://www.googleapis.com/auth/drive.file',
       'https://www.googleapis.com/auth/userinfo.email',
+      'https://www.googleapis.com/auth/photospicker.mediaitems.readonly',
     ],
   });
+}
+
+export async function getAccessTokenForRefreshToken(refreshToken) {
+  const auth = createOAuthClient();
+  auth.setCredentials({ refresh_token: refreshToken });
+  const { token } = await auth.getAccessToken();
+  if (!token) throw new Error('Failed to refresh Google OAuth access token.');
+  return token;
 }
 
 export function getDriveForRefreshToken(refreshToken) {

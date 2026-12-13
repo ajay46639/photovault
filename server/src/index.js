@@ -5,6 +5,7 @@ import { query } from './db/pool.js';
 import accountsRouter from './routes/accounts.js';
 import mediaRouter from './routes/media.js';
 import syncRouter from './routes/sync.js';
+import pickerRouter from './routes/picker.js';
 
 const app = express();
 
@@ -33,6 +34,7 @@ app.get('/api/health', async (req, res) => {
 app.use('/api/accounts', accountsRouter);
 app.use('/api/media', mediaRouter);
 app.use('/api/sync', syncRouter);
+app.use('/api/picker', pickerRouter);
 
 app.listen(env.port, () => {
   console.log(`PhotoVault API running at http://localhost:${env.port}`);

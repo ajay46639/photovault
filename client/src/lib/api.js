@@ -69,3 +69,33 @@ export async function fetchSyncStats() {
   const res = await fetch(`${BASE}/sync/stats`);
   return res.json();
 }
+
+// Google Photos Picker API helpers
+export async function createPickerSession(accountId) {
+  const res = await fetch(`${BASE}/picker/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ accountId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to start Photos Picker session');
+  return data;
+}
+
+export async function pollPickerSession(accountId, sessionId) {
+  const res = await fetch(`${BASE}/picker/session/${encodeURIComponent(sessionId)}?accountId=${accountId}`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to poll Photos Picker session');
+  return data;
+}
+
+export async function importPickerSession(accountId, sessionId) {
+  const res = await fetch(`${BASE}/picker/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ accountId, sessionId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to import picked photos');
+  return data;
+}
