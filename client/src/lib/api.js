@@ -1,4 +1,5 @@
-const BASE = '/api';
+export const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const BASE = `${API_ORIGIN}/api`;
 
 export async function fetchHealth() {
   const res = await fetch(`${BASE}/health`);

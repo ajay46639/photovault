@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Film, ArrowRightLeft, Trash2, X, Hash, HardDrive } from 'lucide-react';
+import { API_ORIGIN } from '../lib/api.js';
 
 function formatBytes(bytes) {
   const num = Number(bytes || 0);
@@ -95,7 +96,7 @@ export default function GalleryView({
               >
                 {mode === 'live' ? (
                   <img
-                    src={`/api/media/${item.id}/stream`}
+                    src={`${API_ORIGIN}/api/media/${item.id}/stream`}
                     alt={item.filename}
                     loading="lazy"
                     className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
