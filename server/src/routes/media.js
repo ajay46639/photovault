@@ -18,6 +18,11 @@ import {
 const router = express.Router();
 const upload = multer({ dest: os.tmpdir() });
 
+function parsePositiveIntId(value) {
+  const num = Number(value);
+  return Number.isInteger(num) && num > 0 ? num : null;
+}
+
 const DEMO_MEDIA = [
   { id: 101, sha256_hash: '9f84c2e19a0b44f12c99d01a88f37c5d02b13e8a44c92d4f90e26a2c65b81fa1', filename: 'IMG_20261210_1742.jpg', mime_type: 'image/jpeg', size_bytes: 4404019, account_id: 3, taken_at: '2026-12-10T17:42:00Z', gradient: ['#0284c7', '#1e3a8a'] },
   { id: 102, sha256_hash: '3b71e9087c12d455e419a09b1a88f37c5d02b13e8a44c92d4f90e26a2c65b808', filename: 'VID_20261209_1910.mp4', mime_type: 'video/mp4', size_bytes: 50855936, account_id: 3, taken_at: '2026-12-09T19:10:00Z', gradient: ['#7c3aed', '#312e81'] },
@@ -50,7 +55,9 @@ router.post('/upload', upload.array('files', 50), async (req, res) => {
   const uploadedFiles = req.files || [];
   try {
     if (!isDbConfigured()) {
-      for (const f of uploadedFiles) fs.unlinkSync(f.path);
+      for (const f of uploadedFiles) {
+        if (fs.existsSync(f.path)) fs.unlinkSync(f.path);
+      }
       return res.status(400).json({
         error: 'Connect Neon PostgreSQL in server/.env (Phase 1) before uploading real files.',
       });
@@ -139,42 +146,62 @@ router.post('/upload', upload.array('files', 50), async (req, res) => {
 router.get('/:id/stream', async (req, res) => {
   try {
     if (!isDbConfigured()) return res.status(404).end();
+    const mediaId = parsePositiveIntId(req.params.id);
+    if (!mediaId) return res.status(400).json({ error: 'Invalid media ID' });
+
     const { rows } = await query(
       `SELECT m.*, a.refresh_token FROM media_items m
        JOIN accounts a ON m.account_id = a.id
        WHERE m.id = $1`,
-      [Number(req.params.id)]
+      [mediaId]
     );
     if (rows.length === 0) return res.status(404).end();
 
     const item = rows[0];
     const drive = getDriveForRefreshToken(item.refresh_token);
-    res.setHeader('Content-Type', item.mime_type);
     const stream = await streamDownloadFromDrive(drive, item.drive_file_id);
+
+    res.setHeader('Content-Type', item.mime_type || 'application/octet-stream');
+    stream.on('error', (streamErr) => {
+      if (!res.headersSent) {
+        res.status(500).json({ error: streamErr.message });
+      } else {
+        res.destroy(streamErr);
+      }
+    });
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
     stream.pipe(res);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    }
   }
 });
 
 // Move media item from Source Account -> Target Account
 router.post('/:id/move', async (req, res) => {
   try {
-    const targetAccountId = Number(req.body.targetAccountId);
+    const mediaId = parsePositiveIntId(req.params.id);
+    const targetAccountId = parsePositiveIntId(req.body?.targetAccountId);
+    if (!mediaId || !targetAccountId) {
+      return res.status(400).json({ error: 'Valid media ID and targetAccountId are required' });
+    }
     if (!isDbConfigured()) {
-      return res.json({ mode: 'demo', id: Number(req.params.id), account_id: targetAccountId });
+      return res.json({ mode: 'demo', id: mediaId, account_id: targetAccountId });
     }
 
     const { rows } = await query(
       `SELECT m.*, a.refresh_token AS source_token FROM media_items m
        JOIN accounts a ON m.account_id = a.id
        WHERE m.id = $1`,
-      [Number(req.params.id)]
+      [mediaId]
     );
     if (rows.length === 0) return res.status(404).json({ error: 'Media item not found' });
     const item = rows[0];
 
-    if (item.account_id === targetAccountId) {
+    if (Number(item.account_id) === targetAccountId) {
       return res.json({ item });
     }
 
@@ -217,14 +244,16 @@ router.post('/:id/move', async (req, res) => {
 // Permanently delete from Google Drive & Neon DB
 router.delete('/:id', async (req, res) => {
   try {
+    const mediaId = parsePositiveIntId(req.params.id);
+    if (!mediaId) return res.status(400).json({ error: 'Invalid media ID' });
     if (!isDbConfigured()) {
-      return res.json({ mode: 'demo', deletedId: Number(req.params.id) });
+      return res.json({ mode: 'demo', deletedId: mediaId });
     }
     const { rows } = await query(
       `SELECT m.*, a.refresh_token FROM media_items m
        JOIN accounts a ON m.account_id = a.id
        WHERE m.id = $1`,
-      [Number(req.params.id)]
+      [mediaId]
     );
     if (rows.length === 0) return res.status(404).json({ error: 'Not found' });
 

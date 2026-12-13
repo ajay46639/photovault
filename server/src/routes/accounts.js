@@ -45,7 +45,8 @@ router.get('/oauth/url', (req, res) => {
 
 router.get('/oauth/callback', async (req, res) => {
   try {
-    const { code } = req.query;
+    const { code, error: oauthError } = req.query;
+    if (oauthError) return res.status(400).send(`Google OAuth error: ${oauthError}`);
     if (!code) return res.status(400).send('Missing OAuth code');
 
     const oauth2Client = createOAuthClient();
@@ -89,12 +90,18 @@ router.get('/oauth/callback', async (req, res) => {
 
 router.post('/:id/set-active', async (req, res) => {
   try {
-    if (!isDbConfigured()) {
-      return res.json({ mode: 'demo', activeId: Number(req.params.id) });
-    }
     const targetId = Number(req.params.id);
-    await query('UPDATE accounts SET is_active_target = FALSE');
-    await query('UPDATE accounts SET is_active_target = TRUE WHERE id = $1', [targetId]);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      return res.status(400).json({ error: 'Invalid account ID' });
+    }
+    if (!isDbConfigured()) {
+      return res.json({ mode: 'demo', activeId: targetId });
+    }
+    const existing = await query('SELECT id FROM accounts WHERE id = $1', [targetId]);
+    if (existing.rows.length === 0) {
+      return res.status(404).json({ error: 'Account not found' });
+    }
+    await query('UPDATE accounts SET is_active_target = (id = $1)', [targetId]);
     res.json({ success: true, activeId: targetId });
   } catch (err) {
     res.status(500).json({ error: err.message });

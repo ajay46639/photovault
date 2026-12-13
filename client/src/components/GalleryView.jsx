@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Film, ArrowRightLeft, Trash2, X, Hash, HardDrive } from 'lucide-react';
+import { Film, ArrowRightLeft, Trash2, X, Hash, AlertCircle } from 'lucide-react';
 import { API_ORIGIN } from '../lib/api.js';
 
 function formatBytes(bytes) {
@@ -18,6 +18,7 @@ export default function GalleryView({
   const [filterAccountId, setFilterAccountId] = useState(0);
   const [selectedItem, setSelectedItem] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   const filtered =
     filterAccountId === 0
@@ -27,9 +28,12 @@ export default function GalleryView({
   async function handleMove(targetAcId) {
     if (!selectedItem || Number(selectedItem.account_id) === Number(targetAcId)) return;
     setBusy(true);
+    setActionError('');
     try {
       const updated = await onMoveItem(selectedItem.id, targetAcId);
-      setSelectedItem(updated);
+      if (updated) setSelectedItem(updated);
+    } catch (err) {
+      setActionError(err.message || 'Failed to move item');
     } finally {
       setBusy(false);
     }
@@ -38,9 +42,12 @@ export default function GalleryView({
   async function handleDelete() {
     if (!selectedItem) return;
     setBusy(true);
+    setActionError('');
     try {
       await onDeleteItem(selectedItem.id);
       setSelectedItem(null);
+    } catch (err) {
+      setActionError(err.message || 'Failed to delete item');
     } finally {
       setBusy(false);
     }
@@ -91,7 +98,10 @@ export default function GalleryView({
             return (
               <button
                 key={item.id}
-                onClick={() => setSelectedItem(item)}
+                onClick={() => {
+                  setActionError('');
+                  setSelectedItem(item);
+                }}
                 className="group relative aspect-square overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 text-left transition hover:border-zinc-500"
               >
                 {mode === 'live' ? (
@@ -144,7 +154,10 @@ export default function GalleryView({
                 </p>
               </div>
               <button
-                onClick={() => setSelectedItem(null)}
+                onClick={() => {
+                  setActionError('');
+                  setSelectedItem(null);
+                }}
                 className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
               >
                 <X className="h-4 w-4" />
@@ -185,6 +198,13 @@ export default function GalleryView({
                   })}
                 </div>
               </div>
+
+              {actionError && (
+                <div className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{actionError}</span>
+                </div>
+              )}
 
               <button
                 disabled={busy}

@@ -1,37 +1,55 @@
 export const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 const BASE = `${API_ORIGIN}/api`;
 
+async function requestJson(path, options, fallbackError) {
+  const res = await fetch(`${BASE}${path}`, options);
+  const text = await res.text();
+  let data = null;
+
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (!res.ok) {
+        const snippet = text.trim().startsWith('<') ? '' : `: ${text.trim().slice(0, 120)}`;
+        throw new Error(`${fallbackError} (HTTP ${res.status})${snippet}`);
+      }
+      throw new Error(
+        `API returned non-JSON response (HTTP ${res.status}). Verify VITE_API_URL points to your backend.`
+      );
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(data?.error || data?.message || `${fallbackError} (HTTP ${res.status})`);
+  }
+  return data ?? {};
+}
+
 export async function fetchHealth() {
-  const res = await fetch(`${BASE}/health`);
-  return res.json();
+  return requestJson('/health', undefined, 'Failed to fetch health');
 }
 
 export async function fetchAccounts() {
-  const res = await fetch(`${BASE}/accounts`);
-  return res.json();
+  return requestJson('/accounts', undefined, 'Failed to fetch accounts');
 }
 
 export async function getGoogleAuthUrl() {
-  const res = await fetch(`${BASE}/accounts/oauth/url`);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to get OAuth URL');
+  const data = await requestJson('/accounts/oauth/url', undefined, 'Failed to get OAuth URL');
   return data.url;
 }
 
 export async function setActiveAccount(id) {
-  const res = await fetch(`${BASE}/accounts/${id}/set-active`, { method: 'POST' });
-  return res.json();
+  return requestJson(`/accounts/${id}/set-active`, { method: 'POST' }, 'Failed to set active account');
 }
 
 export async function refreshAccountQuotas() {
-  const res = await fetch(`${BASE}/accounts/refresh-quotas`, { method: 'POST' });
-  return res.json();
+  return requestJson('/accounts/refresh-quotas', { method: 'POST' }, 'Failed to refresh quotas');
 }
 
 export async function fetchMedia(accountId = 0) {
   const qs = accountId ? `?accountId=${accountId}` : '';
-  const res = await fetch(`${BASE}/media${qs}`);
-  return res.json();
+  return requestJson(`/media${qs}`, undefined, 'Failed to fetch media');
 }
 
 export async function uploadMediaFiles(fileList) {
@@ -39,64 +57,62 @@ export async function uploadMediaFiles(fileList) {
   for (const file of fileList) {
     formData.append('files', file);
   }
-  const res = await fetch(`${BASE}/media/upload`, {
-    method: 'POST',
-    body: formData,
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Upload failed');
-  return data;
+  return requestJson(
+    '/media/upload',
+    { method: 'POST', body: formData },
+    'Upload failed'
+  );
 }
 
 export async function moveMediaItem(mediaId, targetAccountId) {
-  const res = await fetch(`${BASE}/media/${mediaId}/move`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ targetAccountId }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Move failed');
-  return data;
+  return requestJson(
+    `/media/${mediaId}/move`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetAccountId }),
+    },
+    'Move failed'
+  );
 }
 
 export async function deleteMediaItem(mediaId) {
-  const res = await fetch(`${BASE}/media/${mediaId}`, { method: 'DELETE' });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Delete failed');
-  return data;
+  return requestJson(`/media/${mediaId}`, { method: 'DELETE' }, 'Delete failed');
 }
 
 export async function fetchSyncStats() {
-  const res = await fetch(`${BASE}/sync/stats`);
-  return res.json();
+  return requestJson('/sync/stats', undefined, 'Failed to fetch sync stats');
 }
 
 // Google Photos Picker API helpers
 export async function createPickerSession(accountId) {
-  const res = await fetch(`${BASE}/picker/session`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ accountId }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to start Photos Picker session');
-  return data;
+  return requestJson(
+    '/picker/session',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId }),
+    },
+    'Failed to start Photos Picker session'
+  );
 }
 
 export async function pollPickerSession(accountId, sessionId) {
-  const res = await fetch(`${BASE}/picker/session/${encodeURIComponent(sessionId)}?accountId=${accountId}`);
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to poll Photos Picker session');
-  return data;
+  return requestJson(
+    `/picker/session/${encodeURIComponent(sessionId)}?accountId=${accountId}`,
+    undefined,
+    'Failed to poll Photos Picker session'
+  );
 }
 
 export async function importPickerSession(accountId, sessionId) {
-  const res = await fetch(`${BASE}/picker/import`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ accountId, sessionId }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to import picked photos');
-  return data;
+  return requestJson(
+    '/picker/import',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accountId, sessionId }),
+    },
+    'Failed to import picked photos'
+  );
 }

@@ -26,11 +26,23 @@ export default function StorageHub({
   }
 
   async function handleRefresh() {
+    setError('');
     setRefreshing(true);
     try {
       await onRefreshQuotas();
+    } catch (err) {
+      setError(err.message || 'Failed to sync quotas');
     } finally {
       setRefreshing(false);
+    }
+  }
+
+  async function handleSetActive(id) {
+    setError('');
+    try {
+      await onSetActive(id);
+    } catch (err) {
+      setError(err.message || 'Failed to set active target');
     }
   }
 
@@ -120,7 +132,7 @@ export default function StorageHub({
 
                 {!ac.is_active_target && (
                   <button
-                    onClick={() => onSetActive(ac.id)}
+                    onClick={() => handleSetActive(ac.id)}
                     className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:border-white hover:text-white"
                   >
                     Set Target

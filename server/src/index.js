@@ -36,6 +36,19 @@ app.use('/api/media', mediaRouter);
 app.use('/api/sync', syncRouter);
 app.use('/api/picker', pickerRouter);
 
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: `API route not found: ${req.method} ${req.originalUrl}` });
+});
+
+// Ensure Express/Multer/body-parser errors always return JSON rather than HTML
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.status || err.statusCode || 500;
+  res.status(status).json({ error: err.message || 'Internal server error' });
+});
+
 app.listen(env.port, () => {
-  console.log(`PhotoVault API running at http://localhost:${env.port}`);
+  console.log(`PhotoVault API listening on port ${env.port}`);
+  console.log(`Active CLIENT_URL: ${env.clientUrl}`);
+  console.log(`Active GOOGLE_REDIRECT_URI: ${env.googleRedirectUri}`);
 });

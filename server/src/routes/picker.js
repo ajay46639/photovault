@@ -18,8 +18,31 @@ import {
 const router = express.Router();
 const PICKER_BASE = 'https://photospicker.googleapis.com/v1';
 
+async function parsePickerJson(resp, fallbackError) {
+  const text = await resp.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (!resp.ok) {
+        throw new Error(`${fallbackError} (HTTP ${resp.status})`);
+      }
+      throw new Error(`Invalid JSON response from Google Photos Picker (HTTP ${resp.status})`);
+    }
+  }
+  if (!resp.ok) {
+    throw new Error(data?.error?.message || `${fallbackError} (HTTP ${resp.status})`);
+  }
+  return data || {};
+}
+
 async function getAccountToken(accountId) {
-  const { rows } = await query('SELECT * FROM accounts WHERE id = $1', [Number(accountId)]);
+  const parsedId = Number(accountId);
+  if (!Number.isInteger(parsedId) || parsedId <= 0) {
+    throw new Error('Valid accountId is required.');
+  }
+  const { rows } = await query('SELECT * FROM accounts WHERE id = $1', [parsedId]);
   if (rows.length === 0) throw new Error('Account not found in database.');
   const account = rows[0];
   const accessToken = await getAccessTokenForRefreshToken(account.refresh_token);
@@ -32,7 +55,7 @@ router.post('/session', async (req, res) => {
     if (!isDbConfigured()) {
       return res.status(400).json({ error: 'Database not configured.' });
     }
-    const { accountId } = req.body;
+    const { accountId } = req.body || {};
     if (!accountId) return res.status(400).json({ error: 'accountId is required' });
 
     const { accessToken } = await getAccountToken(accountId);
@@ -45,13 +68,10 @@ router.post('/session', async (req, res) => {
       body: JSON.stringify({}),
     });
 
-    const data = await resp.json();
-    if (!resp.ok) {
-      throw new Error(
-        data.error?.message ||
-          'Failed to create Picker session. Make sure Photos Picker API is enabled and re-link this account to grant Picker scope.'
-      );
-    }
+    const data = await parsePickerJson(
+      resp,
+      'Failed to create Picker session. Make sure Photos Picker API is enabled and re-link this account to grant Picker scope.'
+    );
 
     res.json({
       sessionId: data.id,
@@ -66,17 +86,18 @@ router.post('/session', async (req, res) => {
 // 2. Poll session status to check when user taps "Done"
 router.get('/session/:sessionId', async (req, res) => {
   try {
+    if (!isDbConfigured()) {
+      return res.status(400).json({ error: 'Database not configured.' });
+    }
     const { sessionId } = req.params;
     const { accountId } = req.query;
+    if (!accountId) return res.status(400).json({ error: 'accountId is required' });
     const { accessToken } = await getAccountToken(accountId);
 
     const resp = await fetch(`${PICKER_BASE}/sessions/${encodeURIComponent(sessionId)}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
-    const data = await resp.json();
-    if (!resp.ok) {
-      throw new Error(data.error?.message || 'Failed to poll Picker session');
-    }
+    const data = await parsePickerJson(resp, 'Failed to poll Picker session');
 
     res.json({
       id: data.id,
@@ -91,7 +112,10 @@ router.get('/session/:sessionId', async (req, res) => {
 // 3. Download picked items, SHA-256 deduplicate, and upload to active Drive Vault
 router.post('/import', async (req, res) => {
   try {
-    const { accountId, sessionId } = req.body;
+    if (!isDbConfigured()) {
+      return res.status(400).json({ error: 'Database not configured.' });
+    }
+    const { accountId, sessionId } = req.body || {};
     if (!accountId || !sessionId) {
       return res.status(400).json({ error: 'accountId and sessionId are required' });
     }
@@ -110,10 +134,7 @@ router.post('/import', async (req, res) => {
       const listResp = await fetch(url.toString(), {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
-      const listData = await listResp.json();
-      if (!listResp.ok) {
-        throw new Error(listData.error?.message || 'Failed to list picked media items');
-      }
+      const listData = await parsePickerJson(listResp, 'Failed to list picked media items');
       if (Array.isArray(listData.mediaItems)) {
         pickedItems.push(...listData.mediaItems);
       }
@@ -128,10 +149,13 @@ router.post('/import', async (req, res) => {
       const isVideo = mimeType.startsWith('video/') || item.type === 'VIDEO';
       const defaultExt = isVideo ? 'mp4' : 'jpg';
       const filename = mediaFile.filename || `gphotos_${item.id}.${defaultExt}`;
-      const downloadUrl = `${mediaFile.baseUrl}${isVideo ? '=dv' : '=d'}`;
       const tempPath = path.join(os.tmpdir(), `pv_pick_${Date.now()}_${Math.random().toString(36).slice(2)}`);
 
       try {
+        if (!mediaFile.baseUrl) {
+          throw new Error('Missing download URL for picked media item');
+        }
+        const downloadUrl = `${mediaFile.baseUrl}${isVideo ? '=dv' : '=d'}`;
         // Download bytes with required Bearer token header
         const dlResp = await fetch(downloadUrl, {
           headers: { Authorization: `Bearer ${accessToken}` },
@@ -212,7 +236,7 @@ router.post('/import', async (req, res) => {
     await fetch(`${PICKER_BASE}/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${accessToken}` },
-    }).catch(() => {});
+    }).catch(() => { });
 
     res.json(results);
   } catch (err) {
