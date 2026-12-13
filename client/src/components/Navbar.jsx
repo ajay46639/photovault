@@ -1,5 +1,5 @@
 import React from 'react';
-import { Cloud, Image, HardDrive, ShieldCheck } from 'lucide-react';
+import { Cloud, Image, HardDrive, ShieldCheck, LogOut } from 'lucide-react';
 
 export default function Navbar({
   activeTab,
@@ -7,6 +7,8 @@ export default function Navbar({
   accounts,
   mode,
   health,
+  user,
+  onLogout,
 }) {
   const totalUsedBytes = accounts.reduce((acc, a) => acc + Number(a.used_bytes || 0), 0);
   const totalCapBytes = accounts.reduce((acc, a) => acc + Number(a.total_bytes || 16106127360), 0);
@@ -61,12 +63,31 @@ export default function Navbar({
           })}
         </nav>
 
-        {activeAc && (
-          <div className="hidden items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs text-emerald-300 md:flex">
-            <span className="h-2 w-2 rounded-full bg-emerald-400" />
-            Target: Ac #{activeAc.id}
-          </div>
-        )}
+        <div className="flex items-center gap-2.5">
+          {activeAc && (
+            <div className="hidden items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs text-emerald-300 md:flex">
+              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+              Target: Ac #{activeAc.id}
+            </div>
+          )}
+
+          {user && (
+            <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-2.5 py-1.5 text-xs">
+              <span className="max-w-[160px] truncate text-zinc-300" title={user.email}>
+                {user.email}
+              </span>
+              <button
+                type="button"
+                onClick={onLogout}
+                title="Sign out"
+                className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-500 hover:text-white"
+              >
+                <LogOut className="h-3 w-3" />
+                Logout
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </header>
   );

@@ -1,20 +1,31 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import Navbar from './components/Navbar.jsx';
+import AuthScreen from './components/AuthScreen.jsx';
 import GalleryView from './components/GalleryView.jsx';
 import StorageHub from './components/StorageHub.jsx';
 import SmartSyncView from './components/SmartSyncView.jsx';
 import {
+  clearAuthToken,
   deleteMediaItem,
   fetchAccounts,
+  fetchCurrentUser,
   fetchHealth,
   fetchMedia,
   fetchSyncStats,
+  getAuthToken,
   moveMediaItem,
   refreshAccountQuotas,
   setActiveAccount,
+  setAuthToken,
+  setUnauthorizedHandler,
 } from './lib/api.js';
 
 export default function App() {
+  const [token, setToken] = useState(() => getAuthToken());
+  const [user, setUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(() => Boolean(getAuthToken()));
+
   const [activeTab, setActiveTab] = useState('gallery');
   const [health, setHealth] = useState(null);
   const [mode, setMode] = useState('demo');
@@ -23,7 +34,23 @@ export default function App() {
   const [stats, setStats] = useState(null);
   const [loadError, setLoadError] = useState('');
 
-  async function loadAll() {
+  const handleLogout = useCallback(() => {
+    clearAuthToken();
+    setToken('');
+    setUser(null);
+    setAccounts([]);
+    setMedia([]);
+    setStats(null);
+    setLoadError('');
+    setAuthChecking(false);
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(handleLogout);
+    return () => setUnauthorizedHandler(null);
+  }, [handleLogout]);
+
+  const loadAll = useCallback(async () => {
     setLoadError('');
     try {
       const [h, acData, mediaData, statData] = await Promise.all([
@@ -38,14 +65,47 @@ export default function App() {
       setMedia(mediaData.items || []);
       setStats(statData);
     } catch (err) {
+      if (err.status === 401) return;
       console.error('Failed to load initial data:', err);
       setLoadError(err.message || 'Failed to connect to PhotoVault API');
     }
-  }
+  }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    async function initSession() {
+      const storedToken = getAuthToken();
+      if (!storedToken) {
+        setAuthChecking(false);
+        return;
+      }
+      try {
+        const meRes = await fetchCurrentUser();
+        if (cancelled) return;
+        setUser(meRes.user);
+        await loadAll();
+      } catch (err) {
+        if (cancelled) return;
+        if (err.status !== 401) {
+          setLoadError(err.message || 'Failed to verify session');
+        }
+      } finally {
+        if (!cancelled) setAuthChecking(false);
+      }
+    }
+    initSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadAll]);
+
+  function handleAuthSuccess({ token: nextToken, user: nextUser }) {
+    setAuthToken(nextToken);
+    setToken(nextToken);
+    setUser(nextUser);
+    setAuthChecking(false);
     loadAll();
-  }, []);
+  }
 
   async function handleSetActive(id) {
     const res = await setActiveAccount(id);
@@ -89,6 +149,21 @@ export default function App() {
     if (mode === 'live') await loadAll();
   }
 
+  if (authChecking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-300">
+        <div className="flex items-center gap-2 text-xs">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          <span>Verifying session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!token || !user) {
+    return <AuthScreen onAuthSuccess={handleAuthSuccess} />;
+  }
+
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
       <Navbar
@@ -97,6 +172,8 @@ export default function App() {
         accounts={accounts}
         mode={mode}
         health={health}
+        user={user}
+        onLogout={handleLogout}
       />
 
       <main className="mx-auto max-w-6xl px-4 py-6">

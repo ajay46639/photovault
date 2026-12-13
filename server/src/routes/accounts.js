@@ -1,7 +1,9 @@
 import express from 'express';
+import jwt from 'jsonwebtoken';
 import { google } from 'googleapis';
 import { env, isDbConfigured, isGoogleConfigured } from '../config/env.js';
 import { query } from '../db/pool.js';
+import { requireAuth } from '../middleware/auth.js';
 import {
   createOAuthClient,
   ensureVaultFolder,
@@ -20,13 +22,17 @@ const DEMO_ACCOUNTS = [
   { id: 4, email: 'ajay.media3@gmail.com', used_bytes: 3865470566, total_bytes: 16106127360, is_active_target: false },
 ];
 
-router.get('/', async (req, res) => {
+router.get('/', requireAuth, async (req, res) => {
   try {
     if (!isDbConfigured()) {
       return res.json({ mode: 'demo', accounts: DEMO_ACCOUNTS });
     }
     const result = await query(
-      'SELECT id, email, vault_folder_id, used_bytes, total_bytes, is_active_target, updated_at FROM accounts ORDER BY id ASC'
+      `SELECT id, email, vault_folder_id, used_bytes, total_bytes, is_active_target, updated_at
+       FROM accounts
+       WHERE user_id = $1
+       ORDER BY id ASC`,
+      [req.user.id]
     );
     res.json({ mode: 'live', accounts: result.rows });
   } catch (err) {
@@ -34,20 +40,43 @@ router.get('/', async (req, res) => {
   }
 });
 
-router.get('/oauth/url', (req, res) => {
+router.get('/oauth/url', requireAuth, (req, res) => {
   if (!isGoogleConfigured()) {
     return res.status(400).json({
       error: 'GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not set in server/.env yet.',
     });
   }
-  res.json({ url: getAuthUrl() });
+  const state = jwt.sign(
+    { userId: req.user.id, purpose: 'google_oauth' },
+    env.jwtSecret,
+    { expiresIn: '15m' }
+  );
+  res.json({ url: getAuthUrl(state) });
 });
 
 router.get('/oauth/callback', async (req, res) => {
   try {
-    const { code, error: oauthError } = req.query;
+    const { code, state, error: oauthError } = req.query;
     if (oauthError) return res.status(400).send(`Google OAuth error: ${oauthError}`);
     if (!code) return res.status(400).send('Missing OAuth code');
+    if (!state || typeof state !== 'string') {
+      return res.status(400).send('Missing OAuth state. Please restart linking from PhotoVault.');
+    }
+
+    let userId;
+    try {
+      const payload = jwt.verify(state, env.jwtSecret);
+      if (payload.purpose !== 'google_oauth') throw new Error('Invalid OAuth state purpose');
+      userId = Number(payload.userId);
+      if (!Number.isInteger(userId) || userId <= 0) throw new Error('Invalid user ID in OAuth state');
+    } catch {
+      return res.status(400).send('Invalid or expired OAuth state. Please restart linking from PhotoVault.');
+    }
+
+    const userCheck = await query('SELECT id FROM users WHERE id = $1', [userId]);
+    if (userCheck.rows.length === 0) {
+      return res.status(404).send('User account not found.');
+    }
 
     const oauth2Client = createOAuthClient();
     const { tokens } = await oauth2Client.getToken(code);
@@ -67,19 +96,22 @@ router.get('/oauth/callback', async (req, res) => {
     const folderId = await ensureVaultFolder(drive);
     const quota = await getStorageQuota(drive);
 
-    const existingCount = await query('SELECT COUNT(*)::int AS count FROM accounts');
+    const existingCount = await query(
+      'SELECT COUNT(*)::int AS count FROM accounts WHERE user_id = $1',
+      [userId]
+    );
     const makeActive = existingCount.rows[0].count === 0;
 
     await query(
-      `INSERT INTO accounts (email, refresh_token, vault_folder_id, used_bytes, total_bytes, is_active_target)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (email) DO UPDATE SET
+      `INSERT INTO accounts (user_id, email, refresh_token, vault_folder_id, used_bytes, total_bytes, is_active_target)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (user_id, email) DO UPDATE SET
          refresh_token = EXCLUDED.refresh_token,
          vault_folder_id = EXCLUDED.vault_folder_id,
          used_bytes = EXCLUDED.used_bytes,
          total_bytes = EXCLUDED.total_bytes,
          updated_at = NOW()`,
-      [email, tokens.refresh_token, folderId, quota.usedBytes, quota.totalBytes, makeActive]
+      [userId, email, tokens.refresh_token, folderId, quota.usedBytes, quota.totalBytes, makeActive]
     );
 
     res.redirect(`${env.clientUrl}?linked=${encodeURIComponent(email)}`);
@@ -88,7 +120,7 @@ router.get('/oauth/callback', async (req, res) => {
   }
 });
 
-router.post('/:id/set-active', async (req, res) => {
+router.post('/:id/set-active', requireAuth, async (req, res) => {
   try {
     const targetId = Number(req.params.id);
     if (!Number.isInteger(targetId) || targetId <= 0) {
@@ -97,33 +129,46 @@ router.post('/:id/set-active', async (req, res) => {
     if (!isDbConfigured()) {
       return res.json({ mode: 'demo', activeId: targetId });
     }
-    const existing = await query('SELECT id FROM accounts WHERE id = $1', [targetId]);
+    const existing = await query(
+      'SELECT id FROM accounts WHERE id = $1 AND user_id = $2',
+      [targetId, req.user.id]
+    );
     if (existing.rows.length === 0) {
       return res.status(404).json({ error: 'Account not found' });
     }
-    await query('UPDATE accounts SET is_active_target = (id = $1)', [targetId]);
+    await query(
+      'UPDATE accounts SET is_active_target = (id = $1) WHERE user_id = $2',
+      [targetId, req.user.id]
+    );
     res.json({ success: true, activeId: targetId });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-router.post('/refresh-quotas', async (req, res) => {
+router.post('/refresh-quotas', requireAuth, async (req, res) => {
   try {
     if (!isDbConfigured()) {
       return res.json({ mode: 'demo', accounts: DEMO_ACCOUNTS });
     }
-    const { rows } = await query('SELECT * FROM accounts ORDER BY id ASC');
+    const { rows } = await query(
+      'SELECT * FROM accounts WHERE user_id = $1 ORDER BY id ASC',
+      [req.user.id]
+    );
     for (const ac of rows) {
       const drive = getDriveForRefreshToken(ac.refresh_token);
       const quota = await getStorageQuota(drive);
       await query(
-        'UPDATE accounts SET used_bytes = $1, total_bytes = $2, updated_at = NOW() WHERE id = $3',
-        [quota.usedBytes, quota.totalBytes, ac.id]
+        'UPDATE accounts SET used_bytes = $1, total_bytes = $2, updated_at = NOW() WHERE id = $3 AND user_id = $4',
+        [quota.usedBytes, quota.totalBytes, ac.id, req.user.id]
       );
     }
     const updated = await query(
-      'SELECT id, email, vault_folder_id, used_bytes, total_bytes, is_active_target FROM accounts ORDER BY id ASC'
+      `SELECT id, email, vault_folder_id, used_bytes, total_bytes, is_active_target
+       FROM accounts
+       WHERE user_id = $1
+       ORDER BY id ASC`,
+      [req.user.id]
     );
     res.json({ accounts: updated.rows });
   } catch (err) {

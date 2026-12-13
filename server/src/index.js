@@ -2,6 +2,9 @@ import express from 'express';
 import cors from 'cors';
 import { env, isDbConfigured, isGoogleConfigured } from './config/env.js';
 import { query } from './db/pool.js';
+import { ensureSchema } from './db/migrate.js';
+import { requireAuth } from './middleware/auth.js';
+import authRouter from './routes/auth.js';
 import accountsRouter from './routes/accounts.js';
 import mediaRouter from './routes/media.js';
 import syncRouter from './routes/sync.js';
@@ -31,10 +34,11 @@ app.get('/api/health', async (req, res) => {
   });
 });
 
+app.use('/api/auth', authRouter);
 app.use('/api/accounts', accountsRouter);
-app.use('/api/media', mediaRouter);
-app.use('/api/sync', syncRouter);
-app.use('/api/picker', pickerRouter);
+app.use('/api/media', requireAuth, mediaRouter);
+app.use('/api/sync', requireAuth, syncRouter);
+app.use('/api/picker', requireAuth, pickerRouter);
 
 app.use('/api', (req, res) => {
   res.status(404).json({ error: `API route not found: ${req.method} ${req.originalUrl}` });
@@ -46,6 +50,12 @@ app.use((err, req, res, next) => {
   const status = err.status || err.statusCode || 500;
   res.status(status).json({ error: err.message || 'Internal server error' });
 });
+
+if (isDbConfigured()) {
+  ensureSchema().catch((err) => {
+    console.error('Failed to ensure database schema on startup:', err.message);
+  });
+}
 
 app.listen(env.port, () => {
   console.log(`PhotoVault API listening on port ${env.port}`);

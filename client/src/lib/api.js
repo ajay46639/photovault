@@ -1,8 +1,43 @@
 export const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 const BASE = `${API_ORIGIN}/api`;
+const TOKEN_KEY = 'pv_token';
 
-async function requestJson(path, options, fallbackError) {
-  const res = await fetch(`${BASE}${path}`, options);
+let unauthorizedHandler = null;
+
+export function getAuthToken() {
+  return localStorage.getItem(TOKEN_KEY) || '';
+}
+
+export function setAuthToken(token) {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+}
+
+export function clearAuthToken() {
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+export function setUnauthorizedHandler(fn) {
+  unauthorizedHandler = fn;
+}
+
+async function requestJson(path, options = {}, fallbackError = 'Request failed') {
+  const { skipAuth = false, headers: customHeaders, ...fetchOptions } = options;
+  const headers = new Headers(customHeaders || {});
+
+  const token = !skipAuth ? getAuthToken() : '';
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const res = await fetch(`${BASE}${path}`, {
+    ...fetchOptions,
+    headers,
+  });
+
   const text = await res.text();
   let data = null;
 
@@ -11,8 +46,14 @@ async function requestJson(path, options, fallbackError) {
       data = JSON.parse(text);
     } catch {
       if (!res.ok) {
+        if (res.status === 401 && !skipAuth) {
+          clearAuthToken();
+          unauthorizedHandler?.();
+        }
         const snippet = text.trim().startsWith('<') ? '' : `: ${text.trim().slice(0, 120)}`;
-        throw new Error(`${fallbackError} (HTTP ${res.status})${snippet}`);
+        const err = new Error(`${fallbackError} (HTTP ${res.status})${snippet}`);
+        err.status = res.status;
+        throw err;
       }
       throw new Error(
         `API returned non-JSON response (HTTP ${res.status}). Verify VITE_API_URL points to your backend.`
@@ -21,21 +62,59 @@ async function requestJson(path, options, fallbackError) {
   }
 
   if (!res.ok) {
-    throw new Error(data?.error || data?.message || `${fallbackError} (HTTP ${res.status})`);
+    if (res.status === 401 && !skipAuth) {
+      clearAuthToken();
+      unauthorizedHandler?.();
+    }
+    const err = new Error(data?.error || data?.message || `${fallbackError} (HTTP ${res.status})`);
+    err.status = res.status;
+    throw err;
   }
+
   return data ?? {};
 }
 
+// Auth endpoints
+export async function registerUser(email, password) {
+  return requestJson(
+    '/auth/register',
+    {
+      method: 'POST',
+      skipAuth: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    },
+    'Registration failed'
+  );
+}
+
+export async function loginUser(email, password) {
+  return requestJson(
+    '/auth/login',
+    {
+      method: 'POST',
+      skipAuth: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    },
+    'Login failed'
+  );
+}
+
+export async function fetchCurrentUser() {
+  return requestJson('/auth/me', {}, 'Failed to verify session');
+}
+
 export async function fetchHealth() {
-  return requestJson('/health', undefined, 'Failed to fetch health');
+  return requestJson('/health', { skipAuth: true }, 'Failed to fetch health');
 }
 
 export async function fetchAccounts() {
-  return requestJson('/accounts', undefined, 'Failed to fetch accounts');
+  return requestJson('/accounts', {}, 'Failed to fetch accounts');
 }
 
 export async function getGoogleAuthUrl() {
-  const data = await requestJson('/accounts/oauth/url', undefined, 'Failed to get OAuth URL');
+  const data = await requestJson('/accounts/oauth/url', {}, 'Failed to get OAuth URL');
   return data.url;
 }
 
@@ -49,7 +128,7 @@ export async function refreshAccountQuotas() {
 
 export async function fetchMedia(accountId = 0) {
   const qs = accountId ? `?accountId=${accountId}` : '';
-  return requestJson(`/media${qs}`, undefined, 'Failed to fetch media');
+  return requestJson(`/media${qs}`, {}, 'Failed to fetch media');
 }
 
 export async function uploadMediaFiles(fileList) {
@@ -81,7 +160,7 @@ export async function deleteMediaItem(mediaId) {
 }
 
 export async function fetchSyncStats() {
-  return requestJson('/sync/stats', undefined, 'Failed to fetch sync stats');
+  return requestJson('/sync/stats', {}, 'Failed to fetch sync stats');
 }
 
 // Google Photos Picker API helpers
@@ -100,7 +179,7 @@ export async function createPickerSession(accountId) {
 export async function pollPickerSession(accountId, sessionId) {
   return requestJson(
     `/picker/session/${encodeURIComponent(sessionId)}?accountId=${accountId}`,
-    undefined,
+    {},
     'Failed to poll Photos Picker session'
   );
 }

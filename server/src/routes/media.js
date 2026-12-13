@@ -2,7 +2,6 @@ import express from 'express';
 import multer from 'multer';
 import fs from 'fs';
 import os from 'os';
-import { google } from 'googleapis';
 import { env, isDbConfigured } from '../config/env.js';
 import { query } from '../db/pool.js';
 import { computeFileSha256 } from '../services/hasher.js';
@@ -40,10 +39,21 @@ router.get('/', async (req, res) => {
       return res.json({ mode: 'demo', items: DEMO_MEDIA });
     }
     const { accountId } = req.query;
-    const sql = accountId
-      ? 'SELECT * FROM media_items WHERE account_id = $1 ORDER BY taken_at DESC, id DESC'
-      : 'SELECT * FROM media_items ORDER BY taken_at DESC, id DESC';
-    const result = accountId ? await query(sql, [Number(accountId)]) : await query(sql);
+    if (accountId) {
+      const parsedAccountId = parsePositiveIntId(accountId);
+      if (!parsedAccountId) {
+        return res.status(400).json({ error: 'Invalid accountId filter' });
+      }
+      const result = await query(
+        'SELECT * FROM media_items WHERE user_id = $1 AND account_id = $2 ORDER BY taken_at DESC, id DESC',
+        [req.user.id, parsedAccountId]
+      );
+      return res.json({ mode: 'live', items: result.rows });
+    }
+    const result = await query(
+      'SELECT * FROM media_items WHERE user_id = $1 ORDER BY taken_at DESC, id DESC',
+      [req.user.id]
+    );
     res.json({ mode: 'live', items: result.rows });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -69,8 +79,11 @@ router.post('/upload', upload.array('files', 50), async (req, res) => {
       try {
         const sha256 = await computeFileSha256(file.path);
 
-        // 1. Check if SHA-256 already exists in any of the 4 accounts
-        const existing = await query('SELECT id, filename, account_id FROM media_items WHERE sha256_hash = $1', [sha256]);
+        // 1. Check if SHA-256 already exists in any of this user's linked accounts
+        const existing = await query(
+          'SELECT id, filename, account_id FROM media_items WHERE user_id = $1 AND sha256_hash = $2',
+          [req.user.id, sha256]
+        );
         if (existing.rows.length > 0) {
           results.skippedDuplicates.push({
             filename: file.originalname,
@@ -82,7 +95,10 @@ router.post('/upload', upload.array('files', 50), async (req, res) => {
 
         // 2. Pick active account; if it exceeds threshold, auto-switch to next account with space
         const thresholdBytes = env.autoSwitchThresholdGb * 1024 * 1024 * 1024;
-        let { rows: acRows } = await query('SELECT * FROM accounts ORDER BY is_active_target DESC, id ASC');
+        const { rows: acRows } = await query(
+          'SELECT * FROM accounts WHERE user_id = $1 ORDER BY is_active_target DESC, id ASC',
+          [req.user.id]
+        );
         if (acRows.length === 0) {
           throw new Error('No Google accounts linked yet. Link at least one account in 60 GB Hub.');
         }
@@ -93,8 +109,10 @@ router.post('/upload', upload.array('files', 50), async (req, res) => {
           if (!fallback) {
             throw new Error('All linked Google accounts have reached the storage threshold!');
           }
-          await query('UPDATE accounts SET is_active_target = FALSE');
-          await query('UPDATE accounts SET is_active_target = TRUE WHERE id = $1', [fallback.id]);
+          await query(
+            'UPDATE accounts SET is_active_target = (id = $1) WHERE user_id = $2',
+            [fallback.id, req.user.id]
+          );
           targetAc = fallback;
         }
 
@@ -110,9 +128,10 @@ router.post('/upload', upload.array('files', 50), async (req, res) => {
 
         // 4. Insert into Neon PostgreSQL & update account quota
         const inserted = await query(
-          `INSERT INTO media_items (sha256_hash, filename, mime_type, size_bytes, account_id, drive_file_id, thumbnail_link, web_content_link)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+          `INSERT INTO media_items (user_id, sha256_hash, filename, mime_type, size_bytes, account_id, drive_file_id, thumbnail_link, web_content_link)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
           [
+            req.user.id,
             sha256,
             file.originalname,
             file.mimetype,
@@ -125,7 +144,10 @@ router.post('/upload', upload.array('files', 50), async (req, res) => {
         );
 
         const quota = await getStorageQuota(drive);
-        await query('UPDATE accounts SET used_bytes = $1 WHERE id = $2', [quota.usedBytes, targetAc.id]);
+        await query(
+          'UPDATE accounts SET used_bytes = $1 WHERE id = $2 AND user_id = $3',
+          [quota.usedBytes, targetAc.id, req.user.id]
+        );
 
         results.uploaded.push(inserted.rows[0]);
       } finally {
@@ -152,8 +174,8 @@ router.get('/:id/stream', async (req, res) => {
     const { rows } = await query(
       `SELECT m.*, a.refresh_token FROM media_items m
        JOIN accounts a ON m.account_id = a.id
-       WHERE m.id = $1`,
-      [mediaId]
+       WHERE m.id = $1 AND m.user_id = $2 AND a.user_id = $2`,
+      [mediaId, req.user.id]
     );
     if (rows.length === 0) return res.status(404).end();
 
@@ -195,8 +217,8 @@ router.post('/:id/move', async (req, res) => {
     const { rows } = await query(
       `SELECT m.*, a.refresh_token AS source_token FROM media_items m
        JOIN accounts a ON m.account_id = a.id
-       WHERE m.id = $1`,
-      [mediaId]
+       WHERE m.id = $1 AND m.user_id = $2 AND a.user_id = $2`,
+      [mediaId, req.user.id]
     );
     if (rows.length === 0) return res.status(404).json({ error: 'Media item not found' });
     const item = rows[0];
@@ -205,7 +227,10 @@ router.post('/:id/move', async (req, res) => {
       return res.json({ item });
     }
 
-    const targetRes = await query('SELECT * FROM accounts WHERE id = $1', [targetAccountId]);
+    const targetRes = await query(
+      'SELECT * FROM accounts WHERE id = $1 AND user_id = $2',
+      [targetAccountId, req.user.id]
+    );
     if (targetRes.rows.length === 0) return res.status(404).json({ error: 'Target account not found' });
     const targetAc = targetRes.rows[0];
 
@@ -231,8 +256,15 @@ router.post('/:id/move', async (req, res) => {
     const updated = await query(
       `UPDATE media_items
        SET account_id = $1, drive_file_id = $2, thumbnail_link = $3, web_content_link = $4
-       WHERE id = $5 RETURNING *`,
-      [targetAccountId, uploaded.data.id, uploaded.data.thumbnailLink || null, uploaded.data.webContentLink || null, item.id]
+       WHERE id = $5 AND user_id = $6 RETURNING *`,
+      [
+        targetAccountId,
+        uploaded.data.id,
+        uploaded.data.thumbnailLink || null,
+        uploaded.data.webContentLink || null,
+        item.id,
+        req.user.id,
+      ]
     );
 
     res.json({ item: updated.rows[0] });
@@ -252,15 +284,15 @@ router.delete('/:id', async (req, res) => {
     const { rows } = await query(
       `SELECT m.*, a.refresh_token FROM media_items m
        JOIN accounts a ON m.account_id = a.id
-       WHERE m.id = $1`,
-      [mediaId]
+       WHERE m.id = $1 AND m.user_id = $2 AND a.user_id = $2`,
+      [mediaId, req.user.id]
     );
     if (rows.length === 0) return res.status(404).json({ error: 'Not found' });
 
     const item = rows[0];
     const drive = getDriveForRefreshToken(item.refresh_token);
     await deleteFileFromDrive(drive, item.drive_file_id);
-    await query('DELETE FROM media_items WHERE id = $1', [item.id]);
+    await query('DELETE FROM media_items WHERE id = $1 AND user_id = $2', [item.id, req.user.id]);
 
     res.json({ deletedId: item.id });
   } catch (err) {

@@ -37,12 +37,15 @@ async function parsePickerJson(resp, fallbackError) {
   return data || {};
 }
 
-async function getAccountToken(accountId) {
+async function getAccountToken(accountId, userId) {
   const parsedId = Number(accountId);
   if (!Number.isInteger(parsedId) || parsedId <= 0) {
     throw new Error('Valid accountId is required.');
   }
-  const { rows } = await query('SELECT * FROM accounts WHERE id = $1', [parsedId]);
+  const { rows } = await query(
+    'SELECT * FROM accounts WHERE id = $1 AND user_id = $2',
+    [parsedId, userId]
+  );
   if (rows.length === 0) throw new Error('Account not found in database.');
   const account = rows[0];
   const accessToken = await getAccessTokenForRefreshToken(account.refresh_token);
@@ -58,7 +61,7 @@ router.post('/session', async (req, res) => {
     const { accountId } = req.body || {};
     if (!accountId) return res.status(400).json({ error: 'accountId is required' });
 
-    const { accessToken } = await getAccountToken(accountId);
+    const { accessToken } = await getAccountToken(accountId, req.user.id);
     const resp = await fetch(`${PICKER_BASE}/sessions`, {
       method: 'POST',
       headers: {
@@ -92,7 +95,7 @@ router.get('/session/:sessionId', async (req, res) => {
     const { sessionId } = req.params;
     const { accountId } = req.query;
     if (!accountId) return res.status(400).json({ error: 'accountId is required' });
-    const { accessToken } = await getAccountToken(accountId);
+    const { accessToken } = await getAccountToken(accountId, req.user.id);
 
     const resp = await fetch(`${PICKER_BASE}/sessions/${encodeURIComponent(sessionId)}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -120,7 +123,7 @@ router.post('/import', async (req, res) => {
       return res.status(400).json({ error: 'accountId and sessionId are required' });
     }
 
-    const { accessToken } = await getAccountToken(accountId);
+    const { accessToken } = await getAccountToken(accountId, req.user.id);
 
     // Fetch all picked items across pages
     const pickedItems = [];
@@ -168,10 +171,10 @@ router.post('/import', async (req, res) => {
         const stat = await fs.promises.stat(tempPath);
         const sha256 = await computeFileSha256(tempPath);
 
-        // SHA-256 duplicate check across all linked accounts
+        // SHA-256 duplicate check across all linked accounts for this user
         const existing = await query(
-          'SELECT id, filename, account_id FROM media_items WHERE sha256_hash = $1',
-          [sha256]
+          'SELECT id, filename, account_id FROM media_items WHERE user_id = $1 AND sha256_hash = $2',
+          [req.user.id, sha256]
         );
         if (existing.rows.length > 0) {
           results.skippedDuplicates.push({
@@ -182,17 +185,22 @@ router.post('/import', async (req, res) => {
           continue;
         }
 
-        // Sequential account rollover check
+        // Sequential account rollover check scoped to this user
         const thresholdBytes = env.autoSwitchThresholdGb * 1024 * 1024 * 1024;
-        const { rows: acRows } = await query('SELECT * FROM accounts ORDER BY is_active_target DESC, id ASC');
+        const { rows: acRows } = await query(
+          'SELECT * FROM accounts WHERE user_id = $1 ORDER BY is_active_target DESC, id ASC',
+          [req.user.id]
+        );
         if (acRows.length === 0) throw new Error('No linked Google Drive accounts found.');
 
         let targetAc = acRows[0];
         if (Number(targetAc.used_bytes) + stat.size >= thresholdBytes) {
           const fallback = acRows.find((a) => Number(a.used_bytes) + stat.size < thresholdBytes);
           if (!fallback) throw new Error('All linked Google accounts have reached the storage threshold.');
-          await query('UPDATE accounts SET is_active_target = FALSE');
-          await query('UPDATE accounts SET is_active_target = TRUE WHERE id = $1', [fallback.id]);
+          await query(
+            'UPDATE accounts SET is_active_target = (id = $1) WHERE user_id = $2',
+            [fallback.id, req.user.id]
+          );
           targetAc = fallback;
         }
 
@@ -207,9 +215,10 @@ router.post('/import', async (req, res) => {
         });
 
         const inserted = await query(
-          `INSERT INTO media_items (sha256_hash, filename, mime_type, size_bytes, account_id, drive_file_id, thumbnail_link, web_content_link)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+          `INSERT INTO media_items (user_id, sha256_hash, filename, mime_type, size_bytes, account_id, drive_file_id, thumbnail_link, web_content_link)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
           [
+            req.user.id,
             sha256,
             filename,
             mimeType,
@@ -222,7 +231,10 @@ router.post('/import', async (req, res) => {
         );
 
         const quota = await getStorageQuota(drive);
-        await query('UPDATE accounts SET used_bytes = $1 WHERE id = $2', [quota.usedBytes, targetAc.id]);
+        await query(
+          'UPDATE accounts SET used_bytes = $1 WHERE id = $2 AND user_id = $3',
+          [quota.usedBytes, targetAc.id, req.user.id]
+        );
 
         results.uploaded.push(inserted.rows[0]);
       } catch (itemErr) {
@@ -236,7 +248,7 @@ router.post('/import', async (req, res) => {
     await fetch(`${PICKER_BASE}/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${accessToken}` },
-    }).catch(() => { });
+    }).catch(() => {});
 
     res.json(results);
   } catch (err) {

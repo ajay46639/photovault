@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Film, ArrowRightLeft, Trash2, X, Hash, AlertCircle } from 'lucide-react';
-import { API_ORIGIN } from '../lib/api.js';
+import { API_ORIGIN, getAuthToken } from '../lib/api.js';
 
 function formatBytes(bytes) {
   const num = Number(bytes || 0);
@@ -19,6 +19,7 @@ export default function GalleryView({
   const [selectedItem, setSelectedItem] = useState(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
+  const authToken = getAuthToken();
 
   const filtered =
     filterAccountId === 0
@@ -106,7 +107,9 @@ export default function GalleryView({
               >
                 {mode === 'live' ? (
                   <img
-                    src={`${API_ORIGIN}/api/media/${item.id}/stream`}
+                    src={`${API_ORIGIN}/api/media/${item.id}/stream${
+                      authToken ? `?token=${encodeURIComponent(authToken)}` : ''
+                    }`}
                     alt={item.filename}
                     loading="lazy"
                     className="h-full w-full object-cover transition duration-300 group-hover:scale-105"

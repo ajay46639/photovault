@@ -10,11 +10,12 @@ export function createOAuthClient() {
   );
 }
 
-export function getAuthUrl() {
+export function getAuthUrl(state) {
   const oauth2Client = createOAuthClient();
   return oauth2Client.generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
+    ...(state ? { state } : {}),
     scope: [
       'https://www.googleapis.com/auth/drive.file',
       'https://www.googleapis.com/auth/userinfo.email',

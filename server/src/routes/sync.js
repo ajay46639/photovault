@@ -14,9 +14,13 @@ router.get('/stats', async (req, res) => {
         duplicateHashesCount: 0,
       });
     }
-    const totalRes = await query('SELECT COUNT(*)::int AS count, COALESCE(SUM(size_bytes), 0)::bigint AS bytes FROM media_items');
+    const totalRes = await query(
+      'SELECT COUNT(*)::int AS count, COALESCE(SUM(size_bytes), 0)::bigint AS bytes FROM media_items WHERE user_id = $1',
+      [req.user.id]
+    );
     const dupRes = await query(
-      'SELECT COUNT(*)::int AS dups FROM (SELECT sha256_hash FROM media_items GROUP BY sha256_hash HAVING COUNT(*) > 1) sub'
+      'SELECT COUNT(*)::int AS dups FROM (SELECT sha256_hash FROM media_items WHERE user_id = $1 GROUP BY sha256_hash HAVING COUNT(*) > 1) sub',
+      [req.user.id]
     );
     res.json({
       mode: 'live',
