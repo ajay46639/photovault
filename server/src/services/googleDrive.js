@@ -1,0 +1,85 @@
+import { google } from 'googleapis';
+import fs from 'fs';
+import { env } from '../config/env.js';
+
+export function createOAuthClient() {
+  return new google.auth.OAuth2(
+    env.googleClientId,
+    env.googleClientSecret,
+    env.googleRedirectUri
+  );
+}
+
+export function getAuthUrl() {
+  const oauth2Client = createOAuthClient();
+  return oauth2Client.generateAuthUrl({
+    access_type: 'offline',
+    prompt: 'consent',
+    scope: [
+      'https://www.googleapis.com/auth/drive.file',
+      'https://www.googleapis.com/auth/userinfo.email',
+    ],
+  });
+}
+
+export function getDriveForRefreshToken(refreshToken) {
+  const auth = createOAuthClient();
+  auth.setCredentials({ refresh_token: refreshToken });
+  return google.drive({ version: 'v3', auth });
+}
+
+export async function ensureVaultFolder(drive) {
+  const res = await drive.files.list({
+    q: "name = 'PhotoVault' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+    fields: 'files(id, name)',
+    spaces: 'drive',
+  });
+  if (res.data.files && res.data.files.length > 0) {
+    return res.data.files[0].id;
+  }
+  const created = await drive.files.create({
+    requestBody: {
+      name: 'PhotoVault',
+      mimeType: 'application/vnd.google-apps.folder',
+    },
+    fields: 'id',
+  });
+  return created.data.id;
+}
+
+export async function getStorageQuota(drive) {
+  const about = await drive.about.get({ fields: 'storageQuota, user' });
+  const quota = about.data.storageQuota || {};
+  return {
+    usedBytes: Number(quota.usage || 0),
+    totalBytes: Number(quota.limit || 16106127360),
+    email: about.data.user?.emailAddress,
+  };
+}
+
+export async function uploadFileToDrive(drive, { filePath, filename, mimeType, folderId }) {
+  const res = await drive.files.create({
+    requestBody: {
+      name: filename,
+      parents: folderId ? [folderId] : undefined,
+    },
+    media: {
+      mimeType,
+      body: fs.createReadStream(filePath),
+    },
+    fields: 'id, name, size, thumbnailLink, webContentLink',
+  });
+  return res.data;
+}
+
+export async function deleteFileFromDrive(drive, fileId) {
+  await drive.files.delete({ fileId });
+}
+
+export async function streamDownloadFromDrive(drive, fileId) {
+  const res = await drive.files.get(
+    { fileId, alt: 'media' },
+    { responseType: 'stream' }
+  );
+  return res.data;
+}

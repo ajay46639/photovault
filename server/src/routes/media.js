@@ -1,0 +1,242 @@
+import express from 'express';
+import multer from 'multer';
+import fs from 'fs';
+import os from 'os';
+import { google } from 'googleapis';
+import { env, isDbConfigured } from '../config/env.js';
+import { query } from '../db/pool.js';
+import { computeFileSha256 } from '../services/hasher.js';
+import {
+  deleteFileFromDrive,
+  ensureVaultFolder,
+  getDriveForRefreshToken,
+  getStorageQuota,
+  streamDownloadFromDrive,
+  uploadFileToDrive,
+} from '../services/googleDrive.js';
+
+const router = express.Router();
+const upload = multer({ dest: os.tmpdir() });
+
+const DEMO_MEDIA = [
+  { id: 101, sha256_hash: '9f84c2e19a0b44f12c99d01a88f37c5d02b13e8a44c92d4f90e26a2c65b81fa1', filename: 'IMG_20261210_1742.jpg', mime_type: 'image/jpeg', size_bytes: 4404019, account_id: 3, taken_at: '2026-12-10T17:42:00Z', gradient: ['#0284c7', '#1e3a8a'] },
+  { id: 102, sha256_hash: '3b71e9087c12d455e419a09b1a88f37c5d02b13e8a44c92d4f90e26a2c65b808', filename: 'VID_20261209_1910.mp4', mime_type: 'video/mp4', size_bytes: 50855936, account_id: 3, taken_at: '2026-12-09T19:10:00Z', gradient: ['#7c3aed', '#312e81'] },
+  { id: 103, sha256_hash: '7c12d455e419a09b1a88f37c5d02b13e8a44c92d4f90e26a2c65b81f9f84c255', filename: 'College_Fest_Stage.jpg', mime_type: 'image/jpeg', size_bytes: 3984588, account_id: 3, taken_at: '2026-12-05T14:20:00Z', gradient: ['#059669', '#064e3b'] },
+  { id: 104, sha256_hash: 'e419a09b1a88f37c5d02b13e8a44c92d4f90e26a2c65b81f9f84c2a13b71e99b', filename: 'Sunset_Indore.jpg', mime_type: 'image/jpeg', size_bytes: 5347737, account_id: 2, taken_at: '2026-11-28T18:05:00Z', gradient: ['#d97706', '#78350f'] },
+  { id: 105, sha256_hash: '1a88f37c5d02b13e8a44c92d4f90e26a2c65b81f9f84c2a13b71e9087c12d47c', filename: 'Project_Setup_Desk.jpg', mime_type: 'image/jpeg', size_bytes: 3040870, account_id: 2, taken_at: '2026-11-21T11:15:00Z', gradient: ['#2563eb', '#172554'] },
+  { id: 106, sha256_hash: '5d02b13e8a44c92d4f90e26a2c65b81f9f84c2a13b71e9087c12d455e419a03e', filename: 'Trip_Mandu_Fort.jpg', mime_type: 'image/jpeg', size_bytes: 6710886, account_id: 1, taken_at: '2026-11-14T16:40:00Z', gradient: ['#e11d48', '#881337'] },
+  { id: 107, sha256_hash: '8a44c92d4f90e26a2c65b81f9f84c2a13b71e9087c12d455e419a09b1a88f32d', filename: 'Notes_Whiteboard.jpg', mime_type: 'image/jpeg', size_bytes: 1782579, account_id: 1, taken_at: '2026-11-08T10:00:00Z', gradient: ['#0d9488', '#134e4a'] },
+  { id: 108, sha256_hash: '4f90e26a2c65b81f9f84c2a13b71e9087c12d455e419a09b1a88f37c5d02b16a', filename: 'Family_Diwali_2026.jpg', mime_type: 'image/jpeg', size_bytes: 4928307, account_id: 4, taken_at: '2026-11-01T20:30:00Z', gradient: ['#db2777', '#831843'] },
+];
+
+router.get('/', async (req, res) => {
+  try {
+    if (!isDbConfigured()) {
+      return res.json({ mode: 'demo', items: DEMO_MEDIA });
+    }
+    const { accountId } = req.query;
+    const sql = accountId
+      ? 'SELECT * FROM media_items WHERE account_id = $1 ORDER BY taken_at DESC, id DESC'
+      : 'SELECT * FROM media_items ORDER BY taken_at DESC, id DESC';
+    const result = accountId ? await query(sql, [Number(accountId)]) : await query(sql);
+    res.json({ mode: 'live', items: result.rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Upload batch with SHA-256 deduplication + sequential auto-account rollover
+router.post('/upload', upload.array('files', 50), async (req, res) => {
+  const uploadedFiles = req.files || [];
+  try {
+    if (!isDbConfigured()) {
+      for (const f of uploadedFiles) fs.unlinkSync(f.path);
+      return res.status(400).json({
+        error: 'Connect Neon PostgreSQL in server/.env (Phase 1) before uploading real files.',
+      });
+    }
+
+    const results = { uploaded: [], skippedDuplicates: [] };
+
+    for (const file of uploadedFiles) {
+      try {
+        const sha256 = await computeFileSha256(file.path);
+
+        // 1. Check if SHA-256 already exists in any of the 4 accounts
+        const existing = await query('SELECT id, filename, account_id FROM media_items WHERE sha256_hash = $1', [sha256]);
+        if (existing.rows.length > 0) {
+          results.skippedDuplicates.push({
+            filename: file.originalname,
+            sha256,
+            existingAccountId: existing.rows[0].account_id,
+          });
+          continue;
+        }
+
+        // 2. Pick active account; if it exceeds threshold, auto-switch to next account with space
+        const thresholdBytes = env.autoSwitchThresholdGb * 1024 * 1024 * 1024;
+        let { rows: acRows } = await query('SELECT * FROM accounts ORDER BY is_active_target DESC, id ASC');
+        if (acRows.length === 0) {
+          throw new Error('No Google accounts linked yet. Link at least one account in 60 GB Hub.');
+        }
+
+        let targetAc = acRows[0];
+        if (Number(targetAc.used_bytes) + file.size >= thresholdBytes) {
+          const fallback = acRows.find((a) => Number(a.used_bytes) + file.size < thresholdBytes);
+          if (!fallback) {
+            throw new Error('All linked Google accounts have reached the storage threshold!');
+          }
+          await query('UPDATE accounts SET is_active_target = FALSE');
+          await query('UPDATE accounts SET is_active_target = TRUE WHERE id = $1', [fallback.id]);
+          targetAc = fallback;
+        }
+
+        // 3. Upload to Google Drive /PhotoVault folder
+        const drive = getDriveForRefreshToken(targetAc.refresh_token);
+        const folderId = targetAc.vault_folder_id || (await ensureVaultFolder(drive));
+        const driveFile = await uploadFileToDrive(drive, {
+          filePath: file.path,
+          filename: file.originalname,
+          mimeType: file.mimetype,
+          folderId,
+        });
+
+        // 4. Insert into Neon PostgreSQL & update account quota
+        const inserted = await query(
+          `INSERT INTO media_items (sha256_hash, filename, mime_type, size_bytes, account_id, drive_file_id, thumbnail_link, web_content_link)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+          [
+            sha256,
+            file.originalname,
+            file.mimetype,
+            file.size,
+            targetAc.id,
+            driveFile.id,
+            driveFile.thumbnailLink || null,
+            driveFile.webContentLink || null,
+          ]
+        );
+
+        const quota = await getStorageQuota(drive);
+        await query('UPDATE accounts SET used_bytes = $1 WHERE id = $2', [quota.usedBytes, targetAc.id]);
+
+        results.uploaded.push(inserted.rows[0]);
+      } finally {
+        if (fs.existsSync(file.path)) fs.unlinkSync(file.path);
+      }
+    }
+
+    res.json(results);
+  } catch (err) {
+    for (const f of uploadedFiles) {
+      if (fs.existsSync(f.path)) fs.unlinkSync(f.path);
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Stream raw media preview through backend so private Drive files render smoothly in Gallery
+router.get('/:id/stream', async (req, res) => {
+  try {
+    if (!isDbConfigured()) return res.status(404).end();
+    const { rows } = await query(
+      `SELECT m.*, a.refresh_token FROM media_items m
+       JOIN accounts a ON m.account_id = a.id
+       WHERE m.id = $1`,
+      [Number(req.params.id)]
+    );
+    if (rows.length === 0) return res.status(404).end();
+
+    const item = rows[0];
+    const drive = getDriveForRefreshToken(item.refresh_token);
+    res.setHeader('Content-Type', item.mime_type);
+    const stream = await streamDownloadFromDrive(drive, item.drive_file_id);
+    stream.pipe(res);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Move media item from Source Account -> Target Account
+router.post('/:id/move', async (req, res) => {
+  try {
+    const targetAccountId = Number(req.body.targetAccountId);
+    if (!isDbConfigured()) {
+      return res.json({ mode: 'demo', id: Number(req.params.id), account_id: targetAccountId });
+    }
+
+    const { rows } = await query(
+      `SELECT m.*, a.refresh_token AS source_token FROM media_items m
+       JOIN accounts a ON m.account_id = a.id
+       WHERE m.id = $1`,
+      [Number(req.params.id)]
+    );
+    if (rows.length === 0) return res.status(404).json({ error: 'Media item not found' });
+    const item = rows[0];
+
+    if (item.account_id === targetAccountId) {
+      return res.json({ item });
+    }
+
+    const targetRes = await query('SELECT * FROM accounts WHERE id = $1', [targetAccountId]);
+    if (targetRes.rows.length === 0) return res.status(404).json({ error: 'Target account not found' });
+    const targetAc = targetRes.rows[0];
+
+    const sourceDrive = getDriveForRefreshToken(item.source_token);
+    const targetDrive = getDriveForRefreshToken(targetAc.refresh_token);
+    const targetFolderId = targetAc.vault_folder_id || (await ensureVaultFolder(targetDrive));
+
+    const downloadStream = await streamDownloadFromDrive(sourceDrive, item.drive_file_id);
+    const uploaded = await targetDrive.files.create({
+      requestBody: {
+        name: item.filename,
+        parents: [targetFolderId],
+      },
+      media: {
+        mimeType: item.mime_type,
+        body: downloadStream,
+      },
+      fields: 'id, thumbnailLink, webContentLink',
+    });
+
+    await deleteFileFromDrive(sourceDrive, item.drive_file_id);
+
+    const updated = await query(
+      `UPDATE media_items
+       SET account_id = $1, drive_file_id = $2, thumbnail_link = $3, web_content_link = $4
+       WHERE id = $5 RETURNING *`,
+      [targetAccountId, uploaded.data.id, uploaded.data.thumbnailLink || null, uploaded.data.webContentLink || null, item.id]
+    );
+
+    res.json({ item: updated.rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Permanently delete from Google Drive & Neon DB
+router.delete('/:id', async (req, res) => {
+  try {
+    if (!isDbConfigured()) {
+      return res.json({ mode: 'demo', deletedId: Number(req.params.id) });
+    }
+    const { rows } = await query(
+      `SELECT m.*, a.refresh_token FROM media_items m
+       JOIN accounts a ON m.account_id = a.id
+       WHERE m.id = $1`,
+      [Number(req.params.id)]
+    );
+    if (rows.length === 0) return res.status(404).json({ error: 'Not found' });
+
+    const item = rows[0];
+    const drive = getDriveForRefreshToken(item.refresh_token);
+    await deleteFileFromDrive(drive, item.drive_file_id);
+    await query('DELETE FROM media_items WHERE id = $1', [item.id]);
+
+    res.json({ deletedId: item.id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+export default router;

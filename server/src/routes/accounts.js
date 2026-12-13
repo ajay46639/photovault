@@ -1,0 +1,127 @@
+import express from 'express';
+import { google } from 'googleapis';
+import { env, isDbConfigured, isGoogleConfigured } from '../config/env.js';
+import { query } from '../db/pool.js';
+import {
+  createOAuthClient,
+  ensureVaultFolder,
+  getAuthUrl,
+  getDriveForRefreshToken,
+  getStorageQuota,
+} from '../services/googleDrive.js';
+
+const router = express.Router();
+
+// Demo accounts shown automatically before Neon DB is connected
+const DEMO_ACCOUNTS = [
+  { id: 1, email: 'ajay.primary@gmail.com', used_bytes: 15676630630, total_bytes: 16106127360, is_active_target: false },
+  { id: 2, email: 'ajay.archive1@gmail.com', used_bytes: 15247133900, total_bytes: 16106127360, is_active_target: false },
+  { id: 3, email: 'ajay.vault2@gmail.com', used_bytes: 10093173145, total_bytes: 16106127360, is_active_target: true },
+  { id: 4, email: 'ajay.media3@gmail.com', used_bytes: 3865470566, total_bytes: 16106127360, is_active_target: false },
+];
+
+router.get('/', async (req, res) => {
+  try {
+    if (!isDbConfigured()) {
+      return res.json({ mode: 'demo', accounts: DEMO_ACCOUNTS });
+    }
+    const result = await query(
+      'SELECT id, email, vault_folder_id, used_bytes, total_bytes, is_active_target, updated_at FROM accounts ORDER BY id ASC'
+    );
+    res.json({ mode: 'live', accounts: result.rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/oauth/url', (req, res) => {
+  if (!isGoogleConfigured()) {
+    return res.status(400).json({
+      error: 'GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not set in server/.env yet.',
+    });
+  }
+  res.json({ url: getAuthUrl() });
+});
+
+router.get('/oauth/callback', async (req, res) => {
+  try {
+    const { code } = req.query;
+    if (!code) return res.status(400).send('Missing OAuth code');
+
+    const oauth2Client = createOAuthClient();
+    const { tokens } = await oauth2Client.getToken(code);
+    oauth2Client.setCredentials(tokens);
+
+    const oauth2 = google.oauth2({ version: 'v2', auth: oauth2Client });
+    const userInfo = await oauth2.userinfo.get();
+    const email = userInfo.data.email;
+
+    if (!tokens.refresh_token) {
+      return res.status(400).send(
+        'Google did not return a refresh_token. Revoke app access at myaccount.google.com/permissions and link again.'
+      );
+    }
+
+    const drive = getDriveForRefreshToken(tokens.refresh_token);
+    const folderId = await ensureVaultFolder(drive);
+    const quota = await getStorageQuota(drive);
+
+    const existingCount = await query('SELECT COUNT(*)::int AS count FROM accounts');
+    const makeActive = existingCount.rows[0].count === 0;
+
+    await query(
+      `INSERT INTO accounts (email, refresh_token, vault_folder_id, used_bytes, total_bytes, is_active_target)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (email) DO UPDATE SET
+         refresh_token = EXCLUDED.refresh_token,
+         vault_folder_id = EXCLUDED.vault_folder_id,
+         used_bytes = EXCLUDED.used_bytes,
+         total_bytes = EXCLUDED.total_bytes,
+         updated_at = NOW()`,
+      [email, tokens.refresh_token, folderId, quota.usedBytes, quota.totalBytes, makeActive]
+    );
+
+    res.redirect(`${env.clientUrl}?linked=${encodeURIComponent(email)}`);
+  } catch (err) {
+    res.status(500).send(`OAuth callback failed: ${err.message}`);
+  }
+});
+
+router.post('/:id/set-active', async (req, res) => {
+  try {
+    if (!isDbConfigured()) {
+      return res.json({ mode: 'demo', activeId: Number(req.params.id) });
+    }
+    const targetId = Number(req.params.id);
+    await query('UPDATE accounts SET is_active_target = FALSE');
+    await query('UPDATE accounts SET is_active_target = TRUE WHERE id = $1', [targetId]);
+    res.json({ success: true, activeId: targetId });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/refresh-quotas', async (req, res) => {
+  try {
+    if (!isDbConfigured()) {
+      return res.json({ mode: 'demo', accounts: DEMO_ACCOUNTS });
+    }
+    const { rows } = await query('SELECT * FROM accounts ORDER BY id ASC');
+    for (const ac of rows) {
+      const drive = getDriveForRefreshToken(ac.refresh_token);
+      const quota = await getStorageQuota(drive);
+      await query(
+        'UPDATE accounts SET used_bytes = $1, total_bytes = $2, updated_at = NOW() WHERE id = $3',
+        [quota.usedBytes, quota.totalBytes, ac.id]
+      );
+    }
+    const updated = await query(
+      'SELECT id, email, vault_folder_id, used_bytes, total_bytes, is_active_target FROM accounts ORDER BY id ASC'
+    );
+    res.json({ accounts: updated.rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+export default router;
