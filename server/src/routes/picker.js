@@ -4,9 +4,10 @@ import os from 'os';
 import path from 'path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
-import { env, isDbConfigured } from '../config/env.js';
+import { isDbConfigured } from '../config/env.js';
 import { query } from '../db/pool.js';
 import { computeFileSha256 } from '../services/hasher.js';
+import { selectTargetAccount } from '../utils/storageLimit.js';
 import {
   ensureVaultFolder,
   getAccessTokenForRefreshToken,
@@ -186,22 +187,16 @@ router.post('/import', async (req, res) => {
         }
 
         // Sequential account rollover check scoped to this user
-        const thresholdBytes = env.autoSwitchThresholdGb * 1024 * 1024 * 1024;
         const { rows: acRows } = await query(
           'SELECT * FROM accounts WHERE user_id = $1 ORDER BY is_active_target DESC, id ASC',
           [req.user.id]
         );
-        if (acRows.length === 0) throw new Error('No linked Google Drive accounts found.');
-
-        let targetAc = acRows[0];
-        if (Number(targetAc.used_bytes) + stat.size >= thresholdBytes) {
-          const fallback = acRows.find((a) => Number(a.used_bytes) + stat.size < thresholdBytes);
-          if (!fallback) throw new Error('All linked Google accounts have reached the storage threshold.');
+        const targetAc = selectTargetAccount(acRows, stat.size);
+        if (!targetAc.is_active_target) {
           await query(
             'UPDATE accounts SET is_active_target = (id = $1) WHERE user_id = $2',
-            [fallback.id, req.user.id]
+            [targetAc.id, req.user.id]
           );
-          targetAc = fallback;
         }
 
         // Upload to target Google Drive /PhotoVault

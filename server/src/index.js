@@ -30,7 +30,7 @@ app.get('/api/health', async (req, res) => {
     status: 'ok',
     database: dbStatus,
     googleOAuth: isGoogleConfigured() ? 'configured' : 'not_configured',
-    autoSwitchThresholdGb: env.autoSwitchThresholdGb,
+    quotaStrategy: 'dynamic_5pct_or_500mb',
   });
 });
 

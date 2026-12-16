@@ -89,3 +89,18 @@ export function buildVaultMap(accounts = []) {
   return { vaults, vaultById };
 }
 
+export function getEffectiveLimitBytes(account) {
+  const rawTotal = Number(account?.total_bytes);
+  const totalBytes = Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : 15 * 1024 ** 3;
+  const safetyBuffer = Math.min(500 * 1024 * 1024, Math.floor(totalBytes * 0.05));
+  return Math.max(0, totalBytes - safetyBuffer);
+}
+
+export function formatStorageBytes(bytes, decimals = 1) {
+  const num = Number(bytes || 0);
+  if (num < 1024 ** 2) return `${(num / 1024).toFixed(0)} KB`;
+  if (num < 1024 ** 3) return `${(num / 1024 ** 2).toFixed(decimals)} MB`;
+  if (num < 1024 ** 4) return `${(num / 1024 ** 3).toFixed(decimals)} GB`;
+  return `${(num / 1024 ** 4).toFixed(decimals)} TB`;
+}
+

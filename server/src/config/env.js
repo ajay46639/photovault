@@ -10,7 +10,6 @@ export const env = {
   googleClientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
   googleClientSecret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
   googleRedirectUri: (process.env.GOOGLE_REDIRECT_URI || 'http://localhost:5000/api/accounts/oauth/callback').trim(),
-  autoSwitchThresholdGb: parseFloat(process.env.AUTO_SWITCH_THRESHOLD_GB || '14.5'),
 };
 
 export const isDbConfigured = () => Boolean(env.databaseUrl && env.databaseUrl.startsWith('postgres'));

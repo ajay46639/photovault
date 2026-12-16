@@ -9,6 +9,7 @@ import {
   HardDrive,
 } from 'lucide-react';
 import { getGoogleAuthUrl, scanDriveMedia } from '../lib/api.js';
+import { formatStorageBytes, getEffectiveLimitBytes } from '../lib/vaults.js';
 
 export default function StorageHub({
   vaults,
@@ -114,10 +115,10 @@ export default function StorageHub({
             </div>
             <div className="mt-2 flex flex-wrap items-baseline gap-2">
               <span className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-                {(totalUsed / 1024 ** 3).toFixed(2)} GB
+                {formatStorageBytes(totalUsed, 2)}
               </span>
               <span className="text-sm text-slate-500 dark:text-slate-400">
-                of {(totalCap / 1024 ** 3).toFixed(0)} GB across {vaults.length}{' '}
+                of {formatStorageBytes(totalCap, 1)} across {vaults.length}{' '}
                 {vaults.length === 1 ? 'vault' : 'vaults'} ({pct.toFixed(1)}%)
               </span>
             </div>
@@ -164,7 +165,7 @@ export default function StorageHub({
         </div>
 
         <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-          Sequential Rollover Rule: Uploads go to your active backup target below. Once it hits 14.5 GB, new uploads automatically roll over to the next vault with free space.
+          Dynamic Rollover Rule: Uploads go to your active backup target below. When an account reaches its dynamic safety threshold (5% buffer, capped at 500 MB), new uploads automatically roll over to the next vault with free space.
         </p>
 
         {scanResult && (
@@ -199,9 +200,11 @@ export default function StorageHub({
       ) : (
         <div className="grid gap-4 md:grid-cols-2">
           {vaults.map((vault) => {
-            const usedGb = Number(vault.used_bytes || 0) / 1024 ** 3;
-            const capGb = Number(vault.total_bytes || 16106127360) / 1024 ** 3;
-            const acPct = Math.min(100, (usedGb / capGb) * 100);
+            const usedBytes = Number(vault.used_bytes || 0);
+            const totalBytes = Number(vault.total_bytes || 15 * 1024 ** 3);
+            const freeBytes = Math.max(0, totalBytes - usedBytes);
+            const effectiveLimitBytes = getEffectiveLimitBytes(vault);
+            const acPct = totalBytes > 0 ? Math.min(100, (usedBytes / totalBytes) * 100) : 0;
 
             return (
               <div
@@ -254,11 +257,14 @@ export default function StorageHub({
                   />
                 </div>
 
-                <div className="mt-2.5 flex justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
                   <span>
-                    {usedGb.toFixed(2)} GB / {capGb.toFixed(0)} GB
+                    {formatStorageBytes(usedBytes, 1)} / {formatStorageBytes(totalBytes, 1)}
                   </span>
-                  <span>{(capGb - usedGb).toFixed(2)} GB free</span>
+                  <span>
+                    {formatStorageBytes(freeBytes, 1)} free • Rollover at{' '}
+                    {formatStorageBytes(effectiveLimitBytes, 1)}
+                  </span>
                 </div>
               </div>
             );

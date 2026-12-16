@@ -231,8 +231,8 @@ router.post('/refresh-quotas', requireAuth, async (req, res) => {
       const drive = getDriveForRefreshToken(ac.refresh_token);
       const quota = await getStorageQuota(drive);
       await query(
-        'UPDATE accounts SET used_bytes = $1, total_bytes = $2, updated_at = NOW() WHERE id = $3 AND user_id = $4',
-        [quota.usedBytes, quota.totalBytes, ac.id, req.user.id]
+        'UPDATE accounts SET used_bytes = $1::bigint, total_bytes = $2::bigint, updated_at = NOW() WHERE id = $3 AND user_id = $4',
+        [Math.round(quota.usedBytes), Math.round(quota.totalBytes), ac.id, req.user.id]
       );
     }
     const updated = await query(

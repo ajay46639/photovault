@@ -60,9 +60,11 @@ export async function ensureVaultFolder(drive) {
 export async function getStorageQuota(drive) {
   const about = await drive.about.get({ fields: 'storageQuota, user' });
   const quota = about.data.storageQuota || {};
+  const used = Number(quota.usage || 0);
+  const limit = Number(quota.limit || 15 * 1024 ** 3);
   return {
-    usedBytes: Number(quota.usage || 0),
-    totalBytes: Number(quota.limit || 16106127360),
+    usedBytes: Number.isFinite(used) && used >= 0 ? Math.round(used) : 0,
+    totalBytes: Number.isFinite(limit) && limit > 0 ? Math.round(limit) : 15 * 1024 ** 3,
     email: about.data.user?.emailAddress,
   };
 }

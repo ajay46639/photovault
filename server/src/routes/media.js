@@ -6,6 +6,7 @@ import { Readable } from 'stream';
 import { env, isDbConfigured } from '../config/env.js';
 import { query } from '../db/pool.js';
 import { computeFileSha256 } from '../services/hasher.js';
+import { selectTargetAccount } from '../utils/storageLimit.js';
 import {
   createResumableUploadSession,
   deleteFileFromDrive,
@@ -27,26 +28,16 @@ function parsePositiveIntId(value) {
 }
 
 async function selectTargetAccountForUpload(userId, fileSize) {
-  const thresholdBytes = env.autoSwitchThresholdGb * 1024 * 1024 * 1024;
   const { rows: acRows } = await query(
     'SELECT * FROM accounts WHERE user_id = $1 ORDER BY is_active_target DESC, id ASC',
     [userId]
   );
-  if (acRows.length === 0) {
-    throw new Error('No Google accounts linked yet. Link at least one account in Storage Hub.');
-  }
-
-  let targetAc = acRows[0];
-  if (Number(targetAc.used_bytes) + fileSize >= thresholdBytes) {
-    const fallback = acRows.find((a) => Number(a.used_bytes) + fileSize < thresholdBytes);
-    if (!fallback) {
-      throw new Error('All linked Google accounts have reached the storage threshold!');
-    }
+  const targetAc = selectTargetAccount(acRows, fileSize);
+  if (!targetAc.is_active_target) {
     await query(
       'UPDATE accounts SET is_active_target = (id = $1) WHERE user_id = $2',
-      [fallback.id, userId]
+      [targetAc.id, userId]
     );
-    targetAc = fallback;
   }
   return targetAc;
 }
