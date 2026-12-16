@@ -1,102 +1,140 @@
-# PhotoVault 60GB — Unified Multi-Account Google Drive Photo Sync & Vault (Web App)
+<div align="center">
 
-A sleek, monochrome/dark-mode web application to unify multiple free 15 GB Google accounts into a single **60 GB+ deduplicated photo & video vault** backed by **Google Drive API** and **Neon PostgreSQL**.
+<img src="client/public/logo.png" alt="PhotoVault Logo" width="88" height="88" />
 
-## Project Architecture
+# PhotoVault
 
-```text
-PhotoVault-Web/
-├── README.md                 # Complete phase-by-phase setup & verification guide
-├── .gitignore                # Keeps .env and node_modules out of Git
-├── package.json              # Root convenience scripts (run client & server together)
-├── server/                   # Node.js + Express + PostgreSQL + Google Drive API backend
-│   ├── .env.example          # Copy to .env and paste your Neon DB + Google OAuth keys
-│   ├── package.json
-│   └── src/
-│       ├── index.js          # Express server entry point
-│       ├── config/
-│       │   └── env.js        # Environment validation
-│       ├── db/
-│       │   ├── pool.js       # Neon PostgreSQL connection pool
-│       │   └── schema.sql    # Run this in Neon SQL Editor to create tables
-│       ├── routes/
-│       │   ├── accounts.js   # Multi-account OAuth connect, quota & active target switch
-│       │   ├── media.js      # Unified gallery, upload with SHA-256 dedup, move & delete
-│       │   └── sync.js       # Duplicate scanner & health check endpoints
-│       └── services/
-│           ├── googleDrive.js # Google Drive API wrapper (folder, upload, stream, move, delete)
-│           └── hasher.js      # Streaming SHA-256 hash generator
-└── client/                   # React + Vite + Tailwind CSS + Lucide Icons frontend
-    ├── index.html
-    ├── package.json
-    ├── vite.config.js
-    ├── tailwind.config.js
-    ├── postcss.config.js
-    └── src/
-        ├── main.jsx
-        ├── index.css
-        ├── App.jsx           # Main layout, navigation, and state orchestration
-        ├── lib/
-        │   └── api.js        # Backend API client
-        └── components/
-            ├── Navbar.jsx        # Top bar with unified 60 GB meter & active account pill
-            ├── GalleryView.jsx   # Unified media grid, account filter, lightbox & move/delete modal
-            ├── StorageHub.jsx    # Per-account 15 GB quota bars, OAuth connect & target switcher
-            └── SmartSyncView.jsx # Drag-and-drop deduplicated uploader & duplicate guard panel
+### *Unified Multi-Cloud Photo & File Vault*
+
+[![Live Demo](https://img.shields.io/badge/Live_Demo-photovault--lake.vercel.app-4F46E5?style=for-the-badge&logo=vercel&logoColor=white)](https://photovault-lake.vercel.app/)
+[![Download Android APK](https://img.shields.io/badge/Download_APK-Latest_Release-10B981?style=for-the-badge&logo=android&logoColor=white)](https://github.com/ajay46639/photovault/releases/latest)
+[![Portfolio](https://img.shields.io/badge/More_Projects-apcreationz.vercel.app-7C3AED?style=for-the-badge&logo=googlechrome&logoColor=white)](https://apcreationz.vercel.app)
+
+<br />
+
+![React](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black)
+![Vite](https://img.shields.io/badge/Vite-6-646CFF?style=flat-square&logo=vite&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-3-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)
+![Capacitor](https://img.shields.io/badge/Capacitor-Android_APK-119EFF?style=flat-square&logo=capacitor&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-Express-339933?style=flat-square&logo=nodedotjs&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Neon-4169E1?style=flat-square&logo=postgresql&logoColor=white)
+![Google Cloud](https://img.shields.io/badge/Google_Cloud-Console-4285F4?style=flat-square&logo=googlecloud&logoColor=white)
+![Google Drive API](https://img.shields.io/badge/Google_Drive_API-v3-4285F4?style=flat-square&logo=googledrive&logoColor=white)
+![Google Photos Picker](https://img.shields.io/badge/Google_Photos-Picker_API-EA4335?style=flat-square&logo=googlephotos&logoColor=white)
+![Vercel](https://img.shields.io/badge/Deployed-Vercel-000000?style=flat-square&logo=vercel&logoColor=white)
+![Render](https://img.shields.io/badge/Backend-Render-46E3B7?style=flat-square&logo=render&logoColor=black)
+
+</div>
+
+---
+
+## The Real-World Problem & Story
+
+Every Google account comes with 15 GB of free storage—and once you hit that ceiling across phones, 4K videos, PDFs, and Google Takeout archives, you are forced into scattered accounts, tedious manual file splitting, or recurring cloud storage subscriptions. Meanwhile, tighter Google Photos API restrictions have made third-party sync tools unreliable or read-only.
+
+**PhotoVault** was built to solve this exact personal storage bottleneck: unifying multiple Google Drive accounts (whether 15 GB free accounts or 5 TB+ Workspace vaults) into a single, searchable, deduplicated personal cloud gallery and file manager—while running entirely on free-tier infrastructure.
+
+### Engineering Highlights (Built for Free-Tier Limits)
+
+- **Direct-to-Drive Resumable Uploads:** File bytes never pass through the Render backend. The browser hashes files locally with Web Crypto (`SHA-256`), asks the backend for a CORS-enabled Google Drive resumable session URL, and streams 8 MB chunks directly from the browser/phone to Google Drive—completely bypassing Render's 512 MB RAM and bandwidth caps for 20+ GB Takeout uploads.
+- **Client-Side SHA-256 Deduplication:** Duplicate photos, videos, and files are detected *before* a single byte leaves your device, preventing wasted storage across all linked vaults.
+- **Dynamic Per-Account Rollover:** Instead of brittle hardcoded thresholds, PhotoVault inspects each vault's real `storageQuota.limit` and applies a 5% safety buffer (capped at 500 MB), rolling over seamlessly across 5 GB, 15 GB, 1 TB, and 5 TB+ accounts.
+- **Multi-User Tenant Isolation & PIN Security:** Protected by bcrypt + JWT authentication, per-user scoped PostgreSQL queries, and an optional environment-configurable 6-digit site access PIN (`SITE_PIN`).
+
+### Built With & Credits
+
+This project was conceptualized from an original idea to solve a real-world personal cloud storage problem, and engineered collaboratively with the help of **Antigravity IDE** and **Gemini**.
+
+---
+
+## Key Features
+
+- **Multi-Vault Storage Pooling:** Link multiple Google Drive accounts (`Vault 1`, `Vault 2`, ...) with color-coded tags, live quota syncing, and automatic rollover.
+- **Full-Drive Discovery & Indexing:** Scan and index all existing photos, videos, PDFs, ZIPs, APKs, and Google Workspace documents already stored in your linked Drive accounts.
+- **Direct-to-Drive Bulk & Takeout Uploader:** Upload entire folders (`webkitdirectory`) with `.json` Takeout metadata filtering, 2 concurrent workers, Pause/Resume/Cancel/Retry Failed controls, and automatic exponential backoff retries.
+- **Full-Screen Lightbox & File Manager:** Edge-to-edge photo zoom, HTML5 video streaming, category tabs (`Photos`, `Videos`, `Documents`, `Archives & Apps`, `Other`), search, sort (`Newest`, `Largest First`, `Name A-Z`), 3-dot quick actions (**Download**, **Share**, **Move to Vault**, **Delete**), and **Bulk Select Move & Delete**.
+- **On-Device Android Gallery & Native Share (Capacitor APK):** Browse local phone photos/videos via `MediaStore`, filter by **Not Backed Up**, run one-tap duplicate-free backups, and share local or cloud files via the native Android Share sheet.
+- **Light & Dark Themes:** Persistent `pv_theme` Light/Dark mode with responsive desktop glassmorphic navigation and a mobile-first bottom tab bar.
+
+---
+
+## Architecture & Tech Stack
+
+| Layer | Technology | Purpose |
+| :--- | :--- | :--- |
+| **Frontend Web** | React 18, Vite 6, Tailwind CSS | Responsive Light/Dark UI, Lightbox, browser `crypto.subtle` SHA-256, 8 MB chunked uploader |
+| **Mobile Wrapper** | Capacitor 6 (Android), MediaStore, Share, Filesystem | Native APK connecting live to Vercel with on-device gallery & native sharing |
+| **Backend API** | Node.js, Express | JWT + bcrypt auth, 6-digit PIN gate, Drive OAuth/Picker/Thumbnail/Stream proxies |
+| **Database** | PostgreSQL (Neon) | `users`, `accounts`, and `media_items` with per-user unique constraints & automatic schema migration |
+| **Cloud Storage** | Google Drive API v3 & Photos Picker API | Resumable direct uploads, full-drive indexing, cross-account file moves, quota inspection |
+| **Hosting** | Vercel (Client) + Render (Server) | Zero-cost cloud deployment with automatic GitHub CI/CD |
+
+---
+
+## Local Setup & Environment Variables
+
+### 1. Clone & Install Dependencies
+
+```bash
+git clone https://github.com/ajay46639/photovault.git
+cd photovault
+npm run install:all
 ```
 
----
+### 2. Configure Backend (`server/.env`)
 
-## Step-by-Step Build & Verification Phases
+Copy `server/.env.example` to `server/.env` and fill in your keys:
 
-### Phase 0: Git & Local Preview (Start Here!)
-1. Extract `PhotoVault-Web.zip` and open the `PhotoVault-Web` folder in **Antigravity IDE** (or VS Code).
-2. Open the integrated terminal and initialize Git:
-   ```bash
-   git init
-   git branch -M main
-   git add .
-   git commit -m "Phase 0: PhotoVault Web complete architecture"
-   ```
-3. Install dependencies in root, server, and client:
-   ```bash
-   npm run install:all
-   ```
-4. Start the app in preview mode (works immediately with built-in demo data even before connecting Neon/Google):
-   ```bash
-   npm run dev
-   ```
-   - Frontend: `http://localhost:5173`
-   - Backend API: `http://localhost:5000/api/health`
+```env
+PORT=5000
+CLIENT_URL=http://localhost:5173
+JWT_SECRET=replace-with-a-long-random-secret
+SITE_PIN=123456
 
----
+# Neon PostgreSQL connection string
+DATABASE_URL=postgresql://user:password@ep-example.neon.tech/neondb?sslmode=require
 
-### Phase 1: Free Cloud Database Setup (Neon PostgreSQL)
-1. Go to [neon.tech](https://neon.tech) and create a free account + project named `photovault-60gb`.
-2. Copy your **Connection String** (`postgresql://...neon.tech/neondb?sslmode=require`).
-3. Copy `server/.env.example` to `server/.env` and paste it as `DATABASE_URL=...`.
-4. Open the **SQL Editor** in your Neon dashboard, paste the contents of `server/src/db/schema.sql`, and click **Run**.
-5. Restart the server and verify `http://localhost:5000/api/health` shows `"database": "connected"`.
+# Google Cloud Console OAuth 2.0 Web Credentials
+GOOGLE_CLIENT_ID=your-google-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-google-client-secret
+GOOGLE_REDIRECT_URI=http://localhost:5000/api/accounts/oauth/callback
+```
+
+> **Google Cloud Console:** Enable **Google Drive API** and **Google Photos Picker API**, add `https://www.googleapis.com/auth/drive`, `https://www.googleapis.com/auth/userinfo.email`, and `https://www.googleapis.com/auth/photospicker.mediaitems.readonly` scopes, and register your callback URI.
+
+### 3. Run Locally
+
+```bash
+npm run dev
+```
+
+- **Web Client:** `http://localhost:5173` (Vite proxies `/api` to `http://localhost:5000`)
+- **API Health Check:** `http://localhost:5000/api/health`
+- **Production Frontend Build Env (`client/`):** Set `VITE_API_URL=https://your-render-backend.onrender.com` on Vercel.
 
 ---
 
-### Phase 2: Google Cloud Console Setup (Free 15 GB x 4 = 60 GB)
-1. Go to [console.cloud.google.com](https://console.cloud.google.com) -> Create Project `PhotoVault60GB`.
-2. Go to **APIs & Services -> Library** -> Enable **Google Drive API**.
-3. Go to **APIs & Services -> OAuth consent screen**:
-   - Choose **External** -> Create.
-   - Fill App Name (`PhotoVault 60GB`) and your email.
-   - Under **Scopes**, add `https://www.googleapis.com/auth/drive.file` and `https://www.googleapis.com/auth/userinfo.email`.
-   - Under **Test users**, add all 4 of your Gmail accounts.
-   - *(Tip: Click **Publish App** so your refresh tokens do not expire every 7 days—`drive.file` does not require paid verification).*
-4. Go to **Credentials -> Create Credentials -> OAuth client ID**:
-   - Application type: **Web application**
-   - Authorized redirect URI: `http://localhost:5000/api/accounts/oauth/callback`
-5. Paste `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` into `server/.env`.
-6. Click **+ Link Google Account** inside the web app's **60 GB Hub** tab to authorize all 4 Gmail accounts!
+## Android APK Build & Releases
+
+### Option 1: Download Pre-Built APK
+Grab the latest `PhotoVault-v*.apk` directly from the [GitHub Releases](https://github.com/ajay46639/photovault/releases/latest) page.
+
+### Option 2: Build APK Locally with Capacitor & Gradle (JDK 17/21 + Android SDK)
+
+```bash
+cd client
+npm run build
+npx cap sync android
+cd android
+./gradlew assembleDebug    # On Windows PowerShell: .\gradlew.bat assembleDebug
+```
+
+The installable APK is generated at `client/android/app/build/outputs/apk/debug/app-debug.apk`.
 
 ---
 
-### Phase 3 & 4: Test Deduplicated Upload, Cross-Account Move & Delete
-1. Go to **Smart Sync** -> Drop 5 photos (including 1 duplicate copy) -> Watch the SHA-256 Hash Guard upload the 4 unique files to your active account's `/PhotoVault` Google Drive folder and automatically skip the duplicate.
-2. Go to **Unified Gallery** -> Click any photo -> Test moving it from Account #1 to Account #3 or deleting it cleanly from both Drive and Neon.
+<div align="center">
+
+Built by **Ajay Prajapati** — explore more projects at [apcreationz.vercel.app](https://apcreationz.vercel.app)
+
+</div>
