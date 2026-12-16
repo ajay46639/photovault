@@ -9,7 +9,9 @@ import {
   Moon,
   User,
   ChevronDown,
+  Smartphone,
 } from 'lucide-react';
+import { formatStorageBytes } from '../lib/vaults.js';
 
 export default function Navbar({
   activeTab,
@@ -25,13 +27,12 @@ export default function Navbar({
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
   const totalUsedBytes = vaults.reduce((acc, a) => acc + Number(a.used_bytes || 0), 0);
-  const totalCapBytes = vaults.reduce((acc, a) => acc + Number(a.total_bytes || 16106127360), 0);
-  const usedGb = (totalUsedBytes / 1024 ** 3).toFixed(1);
-  const capGb = Math.round(totalCapBytes / 1024 ** 3);
+  const totalCapBytes = vaults.reduce((acc, a) => acc + Number(a.total_bytes || 15 * 1024 ** 3), 0);
   const activeVault = vaults.find((a) => a.is_active_target) || vaults[0];
 
   const tabs = [
     { id: 'gallery', label: 'Gallery', mobileLabel: 'Gallery', icon: Image },
+    { id: 'device', label: 'On Device', mobileLabel: 'On Device', icon: Smartphone },
     { id: 'storage', label: 'Storage Hub', mobileLabel: 'Storage', icon: HardDrive },
     { id: 'sync', label: 'Smart Sync', mobileLabel: 'Sync', icon: ShieldCheck },
   ];
@@ -61,7 +62,9 @@ export default function Navbar({
                 </span>
               </div>
               <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                {vaults.length > 0 ? `${usedGb} GB / ${capGb} GB pooled` : 'No vaults linked'}
+                {vaults.length > 0
+                  ? `${formatStorageBytes(totalUsedBytes, 1)} / ${formatStorageBytes(totalCapBytes, 1)} pooled`
+                  : 'No vaults linked'}
                 <span className="hidden sm:inline">
                   {' '}
                   • DB: {health?.database === 'connected' ? 'Connected' : 'Pending'}
@@ -194,7 +197,7 @@ export default function Navbar({
         aria-label="Mobile navigation"
         className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200/90 bg-white/90 px-3 py-1.5 backdrop-blur-xl md:hidden dark:border-slate-800/90 dark:bg-slate-950/90"
       >
-        <div className="mx-auto grid max-w-md grid-cols-3 gap-1">
+        <div className="mx-auto grid max-w-md grid-cols-4 gap-1">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;

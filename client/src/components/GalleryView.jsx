@@ -15,6 +15,7 @@ import {
   Image as ImageIcon,
   Pencil,
   Search,
+  Share2,
   SlidersHorizontal,
   Smartphone,
   Trash2,
@@ -23,6 +24,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { API_ORIGIN, getAuthToken } from '../lib/api.js';
+import { shareCloudFile } from '../lib/nativeBridge.js';
 
 const CATEGORY_TABS = [
   { id: 'all', label: 'All', dot: 'bg-indigo-500' },
@@ -171,6 +173,7 @@ export default function GalleryView({
   const [renameValue, setRenameValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [shareToast, setShareToast] = useState('');
   const [failedThumbIds, setFailedThumbIds] = useState(() => new Set());
 
   const touchStartRef = useRef(null);
@@ -304,6 +307,32 @@ export default function GalleryView({
     });
   }
 
+  async function handleShareItem(e, item) {
+    e?.stopPropagation();
+    if (!item) return;
+    setActionError('');
+    try {
+      const downloadUrl = isGoogleWorkspaceDoc(item)
+        ? item.web_content_link
+        : `${API_ORIGIN ? API_ORIGIN : window.location.origin}/api/media/${item.id}/download${tokenQuery}`;
+      if (!downloadUrl) {
+        throw new Error('No shareable link available for this file.');
+      }
+      const res = await shareCloudFile({
+        filename: item.filename,
+        downloadUrl,
+      });
+      if (res?.method === 'copied') {
+        setShareToast(`Download link copied for ${item.filename}`);
+        setTimeout(() => setShareToast(''), 2600);
+      }
+    } catch (err) {
+      setActionError(err.message || 'Failed to share file');
+      setShareToast(err.message || 'Failed to share file');
+      setTimeout(() => setShareToast(''), 2600);
+    }
+  }
+
   async function handleRename(e) {
     e.preventDefault();
     const trimmed = renameValue.trim();
@@ -358,6 +387,13 @@ export default function GalleryView({
 
   return (
     <div className="animate-fade-in space-y-4">
+      {/* Share Feedback Toast */}
+      {shareToast && (
+        <div className="animate-fade-in fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-lg md:bottom-8 dark:bg-white dark:text-slate-950">
+          {shareToast}
+        </div>
+      )}
+
       {/* Horizontally Scrollable Vault Filter Pills */}
       <div className="no-scrollbar -mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-0.5 sm:mx-0 sm:flex-wrap sm:px-0">
         <button
@@ -520,31 +556,45 @@ export default function GalleryView({
                   </div>
                 )}
 
-                {/* One-Click Download Button on Card */}
-                {mode === 'live' && !isWorkspace ? (
-                  <a
-                    href={`${API_ORIGIN}/api/media/${item.id}/download${tokenQuery}`}
-                    download={item.filename}
-                    onClick={(e) => e.stopPropagation()}
-                    title={`Download ${item.filename}`}
-                    aria-label={`Download ${item.filename}`}
-                    className="absolute left-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950/70 text-white opacity-100 shadow-sm backdrop-blur-md transition hover:bg-indigo-600 active:scale-95 md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
-                  >
-                    <Download className="h-4 w-4" />
-                  </a>
-                ) : isWorkspace && item.web_content_link ? (
-                  <a
-                    href={item.web_content_link}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    title="Open in Drive"
-                    aria-label={`Open ${item.filename} in Drive`}
-                    className="absolute left-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950/70 text-white opacity-100 shadow-sm backdrop-blur-md transition hover:bg-indigo-600 active:scale-95 md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
-                  >
-                    <ExternalLink className="h-4 w-4" />
-                  </a>
-                ) : null}
+                {/* One-Click Download & Share Buttons on Card */}
+                <div className="absolute left-2 top-2 z-10 flex items-center gap-1.5 opacity-100 transition md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+                  {mode === 'live' && !isWorkspace ? (
+                    <a
+                      href={`${API_ORIGIN}/api/media/${item.id}/download${tokenQuery}`}
+                      download={item.filename}
+                      onClick={(e) => e.stopPropagation()}
+                      title={`Download ${item.filename}`}
+                      aria-label={`Download ${item.filename}`}
+                      className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950/70 text-white shadow-sm backdrop-blur-md transition hover:bg-indigo-600 active:scale-95"
+                    >
+                      <Download className="h-4 w-4" />
+                    </a>
+                  ) : isWorkspace && item.web_content_link ? (
+                    <a
+                      href={item.web_content_link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      title="Open in Drive"
+                      aria-label={`Open ${item.filename} in Drive`}
+                      className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950/70 text-white shadow-sm backdrop-blur-md transition hover:bg-indigo-600 active:scale-95"
+                    >
+                      <ExternalLink className="h-4 w-4" />
+                    </a>
+                  ) : null}
+
+                  {mode === 'live' && (
+                    <button
+                      type="button"
+                      onClick={(e) => handleShareItem(e, item)}
+                      title={`Share ${item.filename}`}
+                      aria-label={`Share ${item.filename}`}
+                      className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950/70 text-white shadow-sm backdrop-blur-md transition hover:bg-indigo-600 active:scale-95"
+                    >
+                      <Share2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
 
                 {/* Color-Coded Per-User Vault Pill */}
                 <span
@@ -621,6 +671,19 @@ export default function GalleryView({
                   className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 text-white transition hover:bg-white/20 active:scale-95"
                 >
                   {zoomed ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
+                </button>
+              )}
+
+              {mode === 'live' && (
+                <button
+                  type="button"
+                  onClick={(e) => handleShareItem(e, selectedItem)}
+                  aria-label="Share file"
+                  title="Share file"
+                  className="flex h-11 items-center gap-1.5 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white transition hover:bg-white/20 active:scale-95"
+                >
+                  <Share2 className="h-4 w-4" />
+                  <span className="hidden sm:inline">Share</span>
                 </button>
               )}
 
@@ -721,7 +784,20 @@ export default function GalleryView({
                 </p>
 
                 <div className="mt-5 flex w-full flex-wrap gap-2">
-                  {mode === 'live' && !selectedIsWorkspace && (
+                  {mode === 'live' && (
+                <button
+                  type="button"
+                  onClick={(e) => handleShareItem(e, selectedItem)}
+                  aria-label="Share file"
+                  title="Share file"
+                  className="flex h-11 items-center gap-1.5 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white transition hover:bg-white/20 active:scale-95"
+                >
+                  <Share2 className="h-4 w-4" />
+                  <span className="hidden sm:inline">Share</span>
+                </button>
+              )}
+
+              {mode === 'live' && !selectedIsWorkspace && (
                     <a
                       href={`${API_ORIGIN}/api/media/${selectedItem.id}/download${tokenQuery}`}
                       download={selectedItem.filename}

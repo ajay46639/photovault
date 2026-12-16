@@ -5,6 +5,7 @@ import PinGateScreen from './components/PinGateScreen.jsx';
 import AuthScreen from './components/AuthScreen.jsx';
 import Footer from './components/Footer.jsx';
 import GalleryView from './components/GalleryView.jsx';
+import DeviceGalleryView from './components/DeviceGalleryView.jsx';
 import StorageHub from './components/StorageHub.jsx';
 import SmartSyncView from './components/SmartSyncView.jsx';
 import {
@@ -316,6 +317,14 @@ export default function App() {
             onMoveItem={handleMoveItem}
             onDeleteItem={handleDeleteItem}
             onRenameItem={handleRenameItem}
+          />
+        )}
+
+        {activeTab === 'device' && (
+          <DeviceGalleryView
+            cloudMedia={media}
+            vaults={vaults}
+            onBackupComplete={loadAll}
           />
         )}
 
