@@ -7,6 +7,7 @@ import { env, isDbConfigured } from '../config/env.js';
 import { query } from '../db/pool.js';
 import { computeFileSha256 } from '../services/hasher.js';
 import {
+  createResumableUploadSession,
   deleteFileFromDrive,
   ensureVaultFolder,
   getAccessTokenForRefreshToken,
@@ -23,6 +24,31 @@ const upload = multer({ dest: os.tmpdir() });
 function parsePositiveIntId(value) {
   const num = Number(value);
   return Number.isInteger(num) && num > 0 ? num : null;
+}
+
+async function selectTargetAccountForUpload(userId, fileSize) {
+  const thresholdBytes = env.autoSwitchThresholdGb * 1024 * 1024 * 1024;
+  const { rows: acRows } = await query(
+    'SELECT * FROM accounts WHERE user_id = $1 ORDER BY is_active_target DESC, id ASC',
+    [userId]
+  );
+  if (acRows.length === 0) {
+    throw new Error('No Google accounts linked yet. Link at least one account in Storage Hub.');
+  }
+
+  let targetAc = acRows[0];
+  if (Number(targetAc.used_bytes) + fileSize >= thresholdBytes) {
+    const fallback = acRows.find((a) => Number(a.used_bytes) + fileSize < thresholdBytes);
+    if (!fallback) {
+      throw new Error('All linked Google accounts have reached the storage threshold!');
+    }
+    await query(
+      'UPDATE accounts SET is_active_target = (id = $1) WHERE user_id = $2',
+      [fallback.id, userId]
+    );
+    targetAc = fallback;
+  }
+  return targetAc;
 }
 
 const DEMO_MEDIA = [
@@ -97,27 +123,7 @@ router.post('/upload', upload.array('files', 50), async (req, res) => {
         }
 
         // 2. Pick active account; if it exceeds threshold, auto-switch to next account with space
-        const thresholdBytes = env.autoSwitchThresholdGb * 1024 * 1024 * 1024;
-        const { rows: acRows } = await query(
-          'SELECT * FROM accounts WHERE user_id = $1 ORDER BY is_active_target DESC, id ASC',
-          [req.user.id]
-        );
-        if (acRows.length === 0) {
-          throw new Error('No Google accounts linked yet. Link at least one account in 60 GB Hub.');
-        }
-
-        let targetAc = acRows[0];
-        if (Number(targetAc.used_bytes) + file.size >= thresholdBytes) {
-          const fallback = acRows.find((a) => Number(a.used_bytes) + file.size < thresholdBytes);
-          if (!fallback) {
-            throw new Error('All linked Google accounts have reached the storage threshold!');
-          }
-          await query(
-            'UPDATE accounts SET is_active_target = (id = $1) WHERE user_id = $2',
-            [fallback.id, req.user.id]
-          );
-          targetAc = fallback;
-        }
+        const targetAc = await selectTargetAccountForUpload(req.user.id, file.size);
 
         // 3. Upload to Google Drive /PhotoVault folder (supports any file type)
         const mimeType = (file.mimetype || 'application/octet-stream').slice(0, 128);
@@ -165,6 +171,144 @@ router.post('/upload', upload.array('files', 50), async (req, res) => {
     for (const f of uploadedFiles) {
       if (fs.existsSync(f.path)) fs.unlinkSync(f.path);
     }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Direct-to-Drive Resumable Upload Step 1: Dedup check, account rollover, & resumable session URL
+router.post('/direct/init', async (req, res) => {
+  try {
+    if (!isDbConfigured()) {
+      return res.status(400).json({ error: 'Database not configured.' });
+    }
+    const { filename, mimeType, size, sha256 } = req.body || {};
+    const cleanName = typeof filename === 'string' ? filename.trim().slice(0, 512) : '';
+    const cleanMime = typeof mimeType === 'string' && mimeType.trim()
+      ? mimeType.trim().slice(0, 128)
+      : 'application/octet-stream';
+    const cleanSha = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : '';
+    const fileSize = Number(size);
+
+    if (!cleanName || !cleanSha || !Number.isFinite(fileSize) || fileSize < 0) {
+      return res.status(400).json({ error: 'Valid filename, size, and sha256 are required.' });
+    }
+
+    const existing = await query(
+      'SELECT id, account_id FROM media_items WHERE user_id = $1 AND sha256_hash = $2',
+      [req.user.id, cleanSha]
+    );
+    if (existing.rows.length > 0) {
+      return res.json({
+        duplicate: true,
+        existingAccountId: existing.rows[0].account_id,
+      });
+    }
+
+    const targetAc = await selectTargetAccountForUpload(req.user.id, fileSize);
+    let folderId = targetAc.vault_folder_id;
+    if (!folderId) {
+      const drive = getDriveForRefreshToken(targetAc.refresh_token);
+      folderId = await ensureVaultFolder(drive);
+      await query(
+        'UPDATE accounts SET vault_folder_id = $1 WHERE id = $2 AND user_id = $3',
+        [folderId, targetAc.id, req.user.id]
+      );
+    }
+
+    const accessToken = await getAccessTokenForRefreshToken(targetAc.refresh_token);
+    const origin = req.headers.origin || env.clientUrl;
+    const uploadUrl = await createResumableUploadSession({
+      accessToken,
+      filename: cleanName,
+      mimeType: cleanMime,
+      size: fileSize,
+      folderId,
+      origin,
+    });
+
+    res.json({
+      duplicate: false,
+      uploadUrl,
+      accountId: targetAc.id,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Direct-to-Drive Resumable Upload Step 2: Persist uploaded Drive file metadata into PostgreSQL
+router.post('/direct/complete', async (req, res) => {
+  try {
+    if (!isDbConfigured()) {
+      return res.status(400).json({ error: 'Database not configured.' });
+    }
+    const {
+      accountId,
+      sha256,
+      filename,
+      mimeType,
+      size,
+      driveFileId,
+      thumbnailLink,
+      webContentLink,
+    } = req.body || {};
+
+    const parsedAccountId = parsePositiveIntId(accountId);
+    const cleanSha = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : '';
+    const cleanName = typeof filename === 'string' ? filename.trim().slice(0, 512) : '';
+    const cleanMime = typeof mimeType === 'string' && mimeType.trim()
+      ? mimeType.trim().slice(0, 128)
+      : 'application/octet-stream';
+    const fileSize = Number(size || 0);
+
+    if (!parsedAccountId || !cleanSha || !cleanName || !driveFileId) {
+      return res.status(400).json({ error: 'accountId, sha256, filename, and driveFileId are required.' });
+    }
+
+    const acCheck = await query(
+      'SELECT id FROM accounts WHERE id = $1 AND user_id = $2',
+      [parsedAccountId, req.user.id]
+    );
+    if (acCheck.rows.length === 0) {
+      return res.status(404).json({ error: 'Target account not found.' });
+    }
+
+    const inserted = await query(
+      `INSERT INTO media_items (
+         user_id, sha256_hash, filename, mime_type, size_bytes,
+         account_id, drive_file_id, thumbnail_link, web_content_link
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (user_id, sha256_hash) DO NOTHING
+       RETURNING *`,
+      [
+        req.user.id,
+        cleanSha,
+        cleanName,
+        cleanMime,
+        Number.isFinite(fileSize) && fileSize >= 0 ? fileSize : 0,
+        parsedAccountId,
+        String(driveFileId),
+        thumbnailLink || null,
+        webContentLink || null,
+      ]
+    );
+
+    if (inserted.rows.length === 0) {
+      const existing = await query(
+        'SELECT * FROM media_items WHERE user_id = $1 AND sha256_hash = $2',
+        [req.user.id, cleanSha]
+      );
+      return res.json({ item: existing.rows[0], duplicate: true });
+    }
+
+    await query(
+      'UPDATE accounts SET used_bytes = COALESCE(used_bytes, 0) + $1, updated_at = NOW() WHERE id = $2 AND user_id = $3',
+      [Number.isFinite(fileSize) && fileSize > 0 ? fileSize : 0, parsedAccountId, req.user.id]
+    );
+
+    res.json({ item: inserted.rows[0] });
+  } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });

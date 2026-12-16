@@ -122,3 +122,47 @@ export async function renameFileInDrive(drive, fileId, newName) {
   });
   return res.data;
 }
+
+export async function createResumableUploadSession({
+  accessToken,
+  filename,
+  mimeType,
+  size,
+  folderId,
+  origin,
+}) {
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    'Content-Type': 'application/json; charset=UTF-8',
+    'X-Upload-Content-Type': mimeType || 'application/octet-stream',
+    'X-Upload-Content-Length': String(size),
+  };
+  if (origin) {
+    headers.Origin = origin;
+  }
+
+  const resp = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,size,thumbnailLink,webContentLink,webViewLink',
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: filename,
+        parents: folderId ? [folderId] : undefined,
+      }),
+    }
+  );
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(
+      `Google Drive resumable upload init failed (HTTP ${resp.status}): ${errText.slice(0, 200)}`
+    );
+  }
+
+  const uploadUrl = resp.headers.get('location');
+  if (!uploadUrl) {
+    throw new Error('Google Drive did not return a resumable upload session URL.');
+  }
+  return uploadUrl;
+}

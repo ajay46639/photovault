@@ -197,6 +197,32 @@ export async function uploadMediaFiles(fileList) {
   );
 }
 
+export async function initDirectUpload(payload, signal) {
+  return requestJson(
+    '/media/direct/init',
+    {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    'Failed to initialize direct upload'
+  );
+}
+
+export async function completeDirectUpload(payload, signal) {
+  return requestJson(
+    '/media/direct/complete',
+    {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    'Failed to finalize direct upload'
+  );
+}
+
 export async function moveMediaItem(mediaId, targetAccountId) {
   return requestJson(
     `/media/${mediaId}/move`,
