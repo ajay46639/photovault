@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import Navbar from './components/Navbar.jsx';
+import PinGateScreen from './components/PinGateScreen.jsx';
 import AuthScreen from './components/AuthScreen.jsx';
+import Footer from './components/Footer.jsx';
 import GalleryView from './components/GalleryView.jsx';
 import StorageHub from './components/StorageHub.jsx';
 import SmartSyncView from './components/SmartSyncView.jsx';
@@ -12,6 +14,7 @@ import {
   fetchCurrentUser,
   fetchHealth,
   fetchMedia,
+  fetchPinStatus,
   fetchSyncStats,
   getAuthToken,
   moveMediaItem,
@@ -19,6 +22,8 @@ import {
   renameMediaItem,
   setActiveAccount,
   setAuthToken,
+  setPinRequiredHandler,
+  setPinToken,
   setUnauthorizedHandler,
 } from './lib/api.js';
 import { applyTheme, getInitialTheme } from './lib/theme.js';
@@ -26,6 +31,9 @@ import { buildVaultMap } from './lib/vaults.js';
 
 export default function App() {
   const [theme, setTheme] = useState(() => getInitialTheme());
+  const [pinChecking, setPinChecking] = useState(true);
+  const [pinUnlocked, setPinUnlocked] = useState(false);
+
   const [token, setToken] = useState(() => getAuthToken());
   const [user, setUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(() => Boolean(getAuthToken()));
@@ -64,10 +72,18 @@ export default function App() {
     setAuthChecking(false);
   }, []);
 
+  const handlePinRequired = useCallback(() => {
+    setPinUnlocked(false);
+  }, []);
+
   useEffect(() => {
     setUnauthorizedHandler(handleLogout);
-    return () => setUnauthorizedHandler(null);
-  }, [handleLogout]);
+    setPinRequiredHandler(handlePinRequired);
+    return () => {
+      setUnauthorizedHandler(null);
+      setPinRequiredHandler(null);
+    };
+  }, [handleLogout, handlePinRequired]);
 
   const loadAll = useCallback(async () => {
     setLoadError('');
@@ -93,7 +109,30 @@ export default function App() {
     }
   }, []);
 
+  // Step 1: Check 6-digit site access PIN status on boot
   useEffect(() => {
+    let cancelled = false;
+    async function checkPin() {
+      try {
+        const status = await fetchPinStatus();
+        if (cancelled) return;
+        setPinUnlocked(!status.required || Boolean(status.unlocked));
+      } catch {
+        // If backend unreachable on boot, allow proceeding so error banner / AuthScreen shows clearly
+        if (!cancelled) setPinUnlocked(true);
+      } finally {
+        if (!cancelled) setPinChecking(false);
+      }
+    }
+    checkPin();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Step 2: Once PIN is unlocked, verify existing user JWT session
+  useEffect(() => {
+    if (pinChecking || !pinUnlocked) return;
     let cancelled = false;
     async function initSession() {
       const storedToken = getAuthToken();
@@ -101,6 +140,7 @@ export default function App() {
         setAuthChecking(false);
         return;
       }
+      setAuthChecking(true);
       try {
         const meRes = await fetchCurrentUser();
         if (cancelled) return;
@@ -119,7 +159,12 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [loadAll]);
+  }, [pinChecking, pinUnlocked, loadAll]);
+
+  function handlePinUnlocked(pinToken) {
+    setPinToken(pinToken);
+    setPinUnlocked(true);
+  }
 
   function handleAuthSuccess({ token: nextToken, user: nextUser }) {
     setAuthToken(nextToken);
@@ -192,6 +237,27 @@ export default function App() {
     return res.item;
   }
 
+  if (pinChecking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
+        <div className="flex items-center gap-2.5 text-xs font-medium">
+          <Loader2 className="h-4 w-4 animate-spin text-indigo-600 dark:text-indigo-400" />
+          <span>Checking site security...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!pinUnlocked) {
+    return (
+      <PinGateScreen
+        onUnlock={handlePinUnlocked}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+    );
+  }
+
   if (authChecking) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
@@ -214,7 +280,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
+    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
       <Navbar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
@@ -227,7 +293,7 @@ export default function App() {
         onToggleTheme={toggleTheme}
       />
 
-      <main className="mx-auto max-w-7xl px-4 pb-24 pt-5 sm:py-6 md:pb-10">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 pt-5 sm:py-6">
         {loadError && (
           <div className="mb-5 flex items-center justify-between gap-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
             <span>{loadError}</span>
@@ -272,6 +338,8 @@ export default function App() {
           />
         )}
       </main>
+
+      <Footer className="border-t border-slate-200/70 py-5 pb-24 md:pb-6 dark:border-slate-800/70" />
     </div>
   );
 }

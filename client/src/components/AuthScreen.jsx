@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Cloud, Lock, Mail, AlertCircle, Loader2, Sun, Moon, Sparkles } from 'lucide-react';
 import { loginUser, registerUser } from '../lib/api.js';
+import Footer from './Footer.jsx';
 
 export default function AuthScreen({ onAuthSuccess, theme, onToggleTheme }) {
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
@@ -32,7 +33,7 @@ export default function AuthScreen({ onAuthSuccess, theme, onToggleTheme }) {
   }
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-slate-50 px-4 py-10 text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
+    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-slate-50 px-4 py-10 text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
       {/* Ambient gradient glow */}
       <div className="pointer-events-none absolute -top-32 left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-indigo-500/15 blur-3xl dark:bg-indigo-500/20" />
       <div className="pointer-events-none absolute -bottom-32 right-1/4 h-80 w-80 rounded-full bg-violet-500/15 blur-3xl dark:bg-violet-500/15" />
@@ -150,6 +151,8 @@ export default function AuthScreen({ onAuthSuccess, theme, onToggleTheme }) {
           </button>
         </form>
       </div>
+
+      <Footer className="mt-6" />
     </div>
   );
 }

@@ -65,4 +65,5 @@ app.listen(env.port, () => {
   console.log(`PhotoVault API listening on port ${env.port}`);
   console.log(`Active CLIENT_URL: ${env.clientUrl}`);
   console.log(`Active GOOGLE_REDIRECT_URI: ${env.googleRedirectUri}`);
+  console.log(`Site PIN protection: ${env.sitePin ? 'enabled' : 'disabled'}`);
 });

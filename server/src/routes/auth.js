@@ -1,9 +1,16 @@
+import crypto from 'crypto';
 import express from 'express';
 import bcrypt from 'bcryptjs';
-import { isDbConfigured } from '../config/env.js';
+import { env, isDbConfigured } from '../config/env.js';
 import { pool, query } from '../db/pool.js';
 import { ensureSchema } from '../db/migrate.js';
-import { requireAuth, signUserToken } from '../middleware/auth.js';
+import {
+  isPinTokenValid,
+  requireAuth,
+  requireSitePin,
+  signPinToken,
+  signUserToken,
+} from '../middleware/auth.js';
 
 const router = express.Router();
 
@@ -11,7 +18,32 @@ function normalizeEmail(raw) {
   return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
 }
 
-router.post('/register', async (req, res) => {
+function safePinEquals(inputPin, expectedPin) {
+  const a = Buffer.from(String(inputPin));
+  const b = Buffer.from(String(expectedPin));
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+router.get('/pin-status', (req, res) => {
+  const required = Boolean(env.sitePin);
+  const rawToken = req.headers['x-site-pin-token'];
+  const unlocked = !required || isPinTokenValid(typeof rawToken === 'string' ? rawToken.trim() : '');
+  res.json({ required, unlocked });
+});
+
+router.post('/verify-pin', (req, res) => {
+  if (!env.sitePin) {
+    return res.json({ valid: true, pinToken: signPinToken() });
+  }
+  const submitted = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+  if (!submitted || !safePinEquals(submitted, env.sitePin)) {
+    return res.status(401).json({ error: 'Invalid 6-digit access PIN.' });
+  }
+  return res.json({ valid: true, pinToken: signPinToken() });
+});
+
+router.post('/register', requireSitePin, async (req, res) => {
   try {
     if (!isDbConfigured()) {
       return res.status(400).json({ error: 'DATABASE_URL is not configured.' });
@@ -71,7 +103,7 @@ router.post('/register', async (req, res) => {
   }
 });
 
-router.post('/login', async (req, res) => {
+router.post('/login', requireSitePin, async (req, res) => {
   try {
     if (!isDbConfigured()) {
       return res.status(400).json({ error: 'DATABASE_URL is not configured.' });

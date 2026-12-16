@@ -1,8 +1,10 @@
 export const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 const BASE = `${API_ORIGIN}/api`;
 const TOKEN_KEY = 'pv_token';
+const PIN_TOKEN_KEY = 'pv_pin_token';
 
 let unauthorizedHandler = null;
+let pinRequiredHandler = null;
 
 export function getAuthToken() {
   return localStorage.getItem(TOKEN_KEY) || '';
@@ -20,13 +22,38 @@ export function clearAuthToken() {
   localStorage.removeItem(TOKEN_KEY);
 }
 
+export function getPinToken() {
+  return localStorage.getItem(PIN_TOKEN_KEY) || '';
+}
+
+export function setPinToken(token) {
+  if (token) {
+    localStorage.setItem(PIN_TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(PIN_TOKEN_KEY);
+  }
+}
+
+export function clearPinToken() {
+  localStorage.removeItem(PIN_TOKEN_KEY);
+}
+
 export function setUnauthorizedHandler(fn) {
   unauthorizedHandler = fn;
+}
+
+export function setPinRequiredHandler(fn) {
+  pinRequiredHandler = fn;
 }
 
 async function requestJson(path, options = {}, fallbackError = 'Request failed') {
   const { skipAuth = false, headers: customHeaders, ...fetchOptions } = options;
   const headers = new Headers(customHeaders || {});
+
+  const pinToken = getPinToken();
+  if (pinToken && !headers.has('X-Site-Pin-Token')) {
+    headers.set('X-Site-Pin-Token', pinToken);
+  }
 
   const token = !skipAuth ? getAuthToken() : '';
   if (token && !headers.has('Authorization')) {
@@ -66,12 +93,35 @@ async function requestJson(path, options = {}, fallbackError = 'Request failed')
       clearAuthToken();
       unauthorizedHandler?.();
     }
+    if (res.status === 403 && data?.code === 'PIN_REQUIRED') {
+      clearPinToken();
+      pinRequiredHandler?.();
+    }
     const err = new Error(data?.error || data?.message || `${fallbackError} (HTTP ${res.status})`);
     err.status = res.status;
+    err.code = data?.code;
     throw err;
   }
 
   return data ?? {};
+}
+
+// Site PIN gate endpoints
+export async function fetchPinStatus() {
+  return requestJson('/auth/pin-status', { skipAuth: true }, 'Failed to check site PIN status');
+}
+
+export async function verifySitePin(pin) {
+  return requestJson(
+    '/auth/verify-pin',
+    {
+      method: 'POST',
+      skipAuth: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin }),
+    },
+    'PIN verification failed'
+  );
 }
 
 // Auth endpoints
