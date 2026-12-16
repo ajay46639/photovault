@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRightLeft,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   ExternalLink,
   File,
@@ -13,20 +15,46 @@ import {
   Image as ImageIcon,
   Pencil,
   Search,
+  SlidersHorizontal,
   Smartphone,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { API_ORIGIN, getAuthToken } from '../lib/api.js';
 
 const CATEGORY_TABS = [
-  { id: 'all', label: 'All' },
-  { id: 'photos', label: 'Photos' },
-  { id: 'videos', label: 'Videos' },
-  { id: 'documents', label: 'Documents' },
-  { id: 'archives', label: 'Archives & Apps' },
-  { id: 'other', label: 'Other' },
+  { id: 'all', label: 'All', dot: 'bg-indigo-500' },
+  { id: 'photos', label: 'Photos', dot: 'bg-sky-500' },
+  { id: 'videos', label: 'Videos', dot: 'bg-violet-500' },
+  { id: 'documents', label: 'Documents', dot: 'bg-emerald-500' },
+  { id: 'archives', label: 'Archives & Apps', dot: 'bg-amber-500' },
+  { id: 'other', label: 'Other', dot: 'bg-rose-500' },
 ];
+
+const CATEGORY_STYLES = {
+  photos: {
+    iconBg: 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400',
+    badge: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30',
+  },
+  videos: {
+    iconBg: 'bg-violet-50 text-violet-600 dark:bg-violet-500/15 dark:text-violet-400',
+    badge: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/30',
+  },
+  documents: {
+    iconBg: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
+    badge: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+  },
+  archives: {
+    iconBg: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
+    badge: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
+  },
+  other: {
+    iconBg: 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400',
+    badge: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
+  },
+};
 
 const DOC_EXTENSIONS = new Set([
   'pdf', 'doc', 'docx', 'txt', 'md', 'rtf', 'odt',
@@ -98,7 +126,7 @@ function getFileBadge(item) {
   return 'FILE';
 }
 
-function renderFileIcon(item, className = 'h-10 w-10 text-zinc-300') {
+function renderFileIcon(item, className = 'h-8 w-8') {
   const category = getFileCategory(item);
   const ext = getExtension(item?.filename);
   const mime = (item?.mime_type || '').toLowerCase();
@@ -124,8 +152,10 @@ function formatBytes(bytes, isWorkspace = false) {
 
 export default function GalleryView({
   media,
-  accounts,
+  vaults,
+  vaultById,
   mode,
+  loading,
   onMoveItem,
   onDeleteItem,
   onRenameItem,
@@ -136,10 +166,14 @@ export default function GalleryView({
   const [sortBy, setSortBy] = useState('newest');
 
   const [selectedItem, setSelectedItem] = useState(null);
+  const [showInspector, setShowInspector] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
   const [failedThumbIds, setFailedThumbIds] = useState(() => new Set());
+
+  const touchStartRef = useRef(null);
 
   const authToken = getAuthToken();
   const tokenQuery = authToken ? `?token=${encodeURIComponent(authToken)}` : '';
@@ -186,15 +220,79 @@ export default function GalleryView({
     return sorted;
   }, [accountFiltered, categoryFilter, searchQuery, sortBy]);
 
-  function openModal(item) {
+  const selectedIndex = useMemo(() => {
+    if (!selectedItem) return -1;
+    return displayedItems.findIndex((i) => Number(i.id) === Number(selectedItem.id));
+  }, [displayedItems, selectedItem]);
+
+  const openLightbox = useCallback((item, openDrawer = false) => {
     setActionError('');
+    setZoomed(false);
+    setShowInspector(openDrawer);
     setRenameValue(item.filename || '');
     setSelectedItem(item);
+  }, []);
+
+  const closeLightbox = useCallback(() => {
+    setActionError('');
+    setZoomed(false);
+    setShowInspector(false);
+    setSelectedItem(null);
+  }, []);
+
+  const goToRelative = useCallback(
+    (delta) => {
+      if (displayedItems.length <= 1 || selectedIndex < 0) return;
+      const nextIdx = (selectedIndex + delta + displayedItems.length) % displayedItems.length;
+      const nextItem = displayedItems[nextIdx];
+      setZoomed(false);
+      setActionError('');
+      setRenameValue(nextItem.filename || '');
+      setSelectedItem(nextItem);
+    },
+    [displayedItems, selectedIndex]
+  );
+
+  // Keyboard navigation in Lightbox
+  useEffect(() => {
+    if (!selectedItem) return;
+    function onKeyDown(e) {
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        if (e.key === 'Escape') {
+          setShowInspector(false);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (showInspector) setShowInspector(false);
+        else closeLightbox();
+      } else if (e.key === 'ArrowLeft') {
+        goToRelative(-1);
+      } else if (e.key === 'ArrowRight') {
+        goToRelative(1);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedItem, showInspector, closeLightbox, goToRelative]);
+
+  function handleTouchStart(e) {
+    if (zoomed || e.touches.length !== 1) return;
+    touchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+    };
   }
 
-  function closeModal() {
-    setActionError('');
-    setSelectedItem(null);
+  function handleTouchEnd(e) {
+    if (!touchStartRef.current || zoomed || e.changedTouches.length !== 1) return;
+    const dx = e.changedTouches[0].clientX - touchStartRef.current.x;
+    const dy = e.changedTouches[0].clientY - touchStartRef.current.y;
+    touchStartRef.current = null;
+    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      goToRelative(dx < 0 ? 1 : -1);
+    }
   }
 
   function markThumbFailed(itemId) {
@@ -245,7 +343,7 @@ export default function GalleryView({
     setActionError('');
     try {
       await onDeleteItem(selectedItem.id);
-      setSelectedItem(null);
+      closeLightbox();
     } catch (err) {
       setActionError(err.message || 'Failed to delete item');
     } finally {
@@ -253,75 +351,92 @@ export default function GalleryView({
     }
   }
 
+  const selectedVault = selectedItem ? vaultById.get(Number(selectedItem.account_id)) : null;
   const selectedIsWorkspace = isGoogleWorkspaceDoc(selectedItem);
   const selectedCategory = selectedItem ? getFileCategory(selectedItem) : 'other';
+  const selectedCatStyle = CATEGORY_STYLES[selectedCategory] || CATEGORY_STYLES.other;
 
   return (
-    <div className="space-y-4">
-      {/* Account Filter Bar */}
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="animate-fade-in space-y-4">
+      {/* Horizontally Scrollable Vault Filter Pills */}
+      <div className="no-scrollbar -mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-0.5 sm:mx-0 sm:flex-wrap sm:px-0">
         <button
           onClick={() => setFilterAccountId(0)}
-          className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+          className={`min-h-[40px] shrink-0 rounded-full border px-4 py-1.5 text-xs font-semibold transition active:scale-95 ${
             filterAccountId === 0
-              ? 'border-white bg-white text-zinc-950'
-              : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700'
+              ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm shadow-indigo-500/25 dark:border-indigo-500 dark:bg-indigo-500'
+              : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-700'
           }`}
         >
           All Vaults ({media.length})
         </button>
-        {accounts.map((ac) => {
-          const count = media.filter((m) => Number(m.account_id) === Number(ac.id)).length;
+
+        {vaults.map((vault) => {
+          const count = media.filter((m) => Number(m.account_id) === Number(vault.id)).length;
+          const active = Number(filterAccountId) === Number(vault.id);
           return (
             <button
-              key={ac.id}
-              onClick={() => setFilterAccountId(ac.id)}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                Number(filterAccountId) === Number(ac.id)
-                  ? 'border-white bg-white text-zinc-950'
-                  : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700'
+              key={vault.id}
+              onClick={() => setFilterAccountId(vault.id)}
+              className={`flex min-h-[40px] shrink-0 items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition active:scale-95 ${
+                active
+                  ? vault.color.pillActive
+                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-700'
               }`}
             >
-              Ac #{ac.id} ({count})
+              <span
+                className={`h-2 w-2 rounded-full ${active ? 'bg-white' : vault.color.dot}`}
+              />
+              <span>{vault.label}</span>
+              <span className={active ? 'text-white/80' : 'text-slate-400 dark:text-slate-500'}>
+                {vault.shortEmail} ({count})
+              </span>
             </button>
           );
         })}
       </div>
 
       {/* Category Filter Tabs + Search & Sort Controls */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {CATEGORY_TABS.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setCategoryFilter(tab.id)}
-              className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
-                categoryFilter === tab.id
-                  ? 'bg-zinc-100 text-zinc-950'
-                  : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100'
-              }`}
-            >
-              {tab.label} ({categoryCounts[tab.id]})
-            </button>
-          ))}
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/90 bg-white p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between dark:border-slate-800 dark:bg-slate-900/80">
+        <div className="no-scrollbar -mx-1 flex items-center gap-1.5 overflow-x-auto px-1 sm:flex-wrap">
+          {CATEGORY_TABS.map((tab) => {
+            const active = categoryFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setCategoryFilter(tab.id)}
+                className={`flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
+                  active
+                    ? 'bg-slate-900 text-white shadow-sm dark:bg-white dark:text-slate-950'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                }`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${tab.dot}`} />
+                <span>{tab.label}</span>
+                <span className={active ? 'opacity-75' : 'text-slate-400 dark:text-slate-500'}>
+                  ({categoryCounts[tab.id]})
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 sm:w-56 sm:flex-none">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by filename..."
-              className="w-full rounded-xl border border-zinc-800 bg-zinc-950 py-1.5 pl-8 pr-3 text-xs text-zinc-100 placeholder-zinc-500 outline-none focus:border-zinc-500"
+              placeholder="Search files..."
+              className="min-h-[40px] w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs text-slate-900 placeholder-slate-400 outline-none transition focus:border-indigo-500 focus:bg-white dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100 dark:placeholder-slate-500 dark:focus:border-indigo-500"
             />
           </div>
 
           <select
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value)}
-            className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200 outline-none focus:border-zinc-500"
+            className="min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
           >
             <option value="newest">Sort: Newest</option>
             <option value="largest">Sort: Largest First</option>
@@ -330,27 +445,50 @@ export default function GalleryView({
         </div>
       </div>
 
-      {/* Unified File Grid */}
-      {displayedItems.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 p-12 text-center">
-          <p className="text-sm text-zinc-400">
-            No files match this filter. Try uploading files or scanning your linked Google Drive accounts.
+      {/* Skeleton Shimmer Grid OR File Grid */}
+      {loading && media.length === 0 ? (
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3.5 md:grid-cols-4 lg:grid-cols-5">
+          {Array.from({ length: 10 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="pv-skeleton aspect-square rounded-2xl border border-slate-200/60 dark:border-slate-800/60"
+            />
+          ))}
+        </div>
+      ) : displayedItems.length === 0 ? (
+        <div className="rounded-3xl border border-dashed border-slate-300 bg-white/80 p-12 text-center dark:border-slate-800 dark:bg-slate-900/40">
+          <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+            No files match this filter yet.
+          </p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Upload any file in Smart Sync or scan your linked vaults in Storage Hub.
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3.5 md:grid-cols-4 lg:grid-cols-5">
           {displayedItems.map((item) => {
             const category = getFileCategory(item);
+            const catStyle = CATEGORY_STYLES[category] || CATEGORY_STYLES.other;
             const isVisualMedia = category === 'photos' || category === 'videos';
             const isVideo = category === 'videos';
             const showThumb = mode === 'live' && isVisualMedia && !failedThumbIds.has(item.id);
-            const grad = item.gradient || ['#27272a', '#09090b'];
+            const grad = item.gradient || ['#4f46e5', '#1e1b4b'];
+            const itemVault = vaultById.get(Number(item.account_id));
+            const isWorkspace = isGoogleWorkspaceDoc(item);
 
             return (
-              <button
+              <div
                 key={item.id}
-                onClick={() => openModal(item)}
-                className="group relative aspect-square overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 text-left transition hover:border-zinc-500"
+                role="button"
+                tabIndex={0}
+                onClick={() => openLightbox(item)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    openLightbox(item);
+                  }
+                }}
+                className="group relative aspect-square cursor-pointer overflow-hidden rounded-2xl border border-slate-200/90 bg-white text-left shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-500/50"
               >
                 {showThumb ? (
                   <img
@@ -358,111 +496,239 @@ export default function GalleryView({
                     alt={item.filename}
                     loading="lazy"
                     onError={() => markThumbFailed(item.id)}
-                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                    className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
                   />
                 ) : mode === 'demo' && isVisualMedia ? (
                   <div
-                    className="h-full w-full transition duration-300 group-hover:scale-105"
+                    className="h-full w-full transition duration-300 group-hover:scale-[1.03]"
                     style={{
                       background: `linear-gradient(135deg, ${grad[0]}, ${grad[1]})`,
                     }}
                   />
                 ) : (
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-zinc-950/90 pb-8 transition duration-300 group-hover:bg-zinc-900">
-                    {renderFileIcon(item, 'h-10 w-10 text-zinc-300')}
-                    <span className="rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] font-semibold tracking-wider text-zinc-400">
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-50 pb-9 transition duration-300 group-hover:bg-slate-100/80 dark:bg-slate-950/90 dark:group-hover:bg-slate-900">
+                    <div
+                      className={`flex h-14 w-14 items-center justify-center rounded-2xl transition duration-300 group-hover:scale-105 ${catStyle.iconBg}`}
+                    >
+                      {renderFileIcon(item, 'h-7 w-7')}
+                    </div>
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${catStyle.badge}`}
+                    >
                       {getFileBadge(item)}
                     </span>
                   </div>
                 )}
 
-                <span className="absolute right-2 top-2 rounded-md bg-black/75 px-2 py-0.5 text-[11px] font-semibold text-white backdrop-blur-sm">
-                  Ac #{item.account_id}
+                {/* One-Click Download Button on Card */}
+                {mode === 'live' && !isWorkspace ? (
+                  <a
+                    href={`${API_ORIGIN}/api/media/${item.id}/download${tokenQuery}`}
+                    download={item.filename}
+                    onClick={(e) => e.stopPropagation()}
+                    title={`Download ${item.filename}`}
+                    aria-label={`Download ${item.filename}`}
+                    className="absolute left-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950/70 text-white opacity-100 shadow-sm backdrop-blur-md transition hover:bg-indigo-600 active:scale-95 md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
+                  >
+                    <Download className="h-4 w-4" />
+                  </a>
+                ) : isWorkspace && item.web_content_link ? (
+                  <a
+                    href={item.web_content_link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    title="Open in Drive"
+                    aria-label={`Open ${item.filename} in Drive`}
+                    className="absolute left-2 top-2 z-10 flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950/70 text-white opacity-100 shadow-sm backdrop-blur-md transition hover:bg-indigo-600 active:scale-95 md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                  </a>
+                ) : null}
+
+                {/* Color-Coded Per-User Vault Pill */}
+                <span
+                  className={`absolute right-2 top-2 rounded-full border px-2 py-0.5 text-[10px] font-bold shadow-sm backdrop-blur-md ${
+                    itemVault ? itemVault.color.solidBadge : 'border-white/20 bg-slate-900/80 text-white'
+                  }`}
+                >
+                  {itemVault ? itemVault.label : 'Vault'}
                 </span>
 
                 {isVideo && showThumb && (
-                  <div className="absolute inset-0 flex items-center justify-center">
-                    <div className="rounded-full bg-black/60 p-2.5 backdrop-blur-sm">
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <div className="rounded-full bg-slate-950/65 p-3 shadow-lg backdrop-blur-md transition group-hover:scale-110">
                       <Film className="h-5 w-5 text-white" />
                     </div>
                   </div>
                 )}
 
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/55 to-transparent p-2.5">
-                  <p className="truncate text-xs font-medium text-white">{item.filename}</p>
-                  <p className="text-[11px] text-zinc-400">
-                    {formatBytes(item.size_bytes, isGoogleWorkspaceDoc(item))}
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent p-2.5 pt-6">
+                  <p className="truncate text-xs font-semibold text-white">{item.filename}</p>
+                  <p className="text-[11px] text-slate-300">
+                    {formatBytes(item.size_bytes, isWorkspace)}
                   </p>
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>
       )}
 
-      {/* File Inspector, Rename, Download, Move & Delete Modal */}
+      {/* Full-Screen Lightbox Viewer + Responsive File Actions Drawer */}
       {selectedItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
+        <div className="animate-fade-in fixed inset-0 z-50 flex flex-col bg-slate-950/95 text-white backdrop-blur-md">
+          {/* Top Floating Bar */}
+          <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-slate-950/70 px-3 py-2.5 sm:px-5 sm:py-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <button
+                type="button"
+                onClick={closeLightbox}
+                aria-label="Close lightbox"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-white/10 text-white transition hover:bg-white/20 active:scale-95"
+              >
+                <X className="h-5 w-5" />
+              </button>
+
               <div className="min-w-0">
-                <h3 className="truncate text-sm font-semibold text-white">{selectedItem.filename}</h3>
-                <p className="text-xs text-zinc-400">
-                  {formatBytes(selectedItem.size_bytes, selectedIsWorkspace)} • {selectedItem.mime_type}
+                <div className="flex items-center gap-2">
+                  {selectedVault && (
+                    <span
+                      className={`hidden shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold sm:inline-flex ${selectedVault.color.solidBadge}`}
+                    >
+                      {selectedVault.label} · {selectedVault.shortEmail}
+                    </span>
+                  )}
+                  <h3 className="truncate text-sm font-semibold text-white">
+                    {selectedItem.filename}
+                  </h3>
+                </div>
+                <p className="truncate text-xs text-slate-400">
+                  {selectedVault ? `${selectedVault.label} • ` : ''}
+                  {formatBytes(selectedItem.size_bytes, selectedIsWorkspace)} •{' '}
+                  {selectedIndex >= 0 ? `${selectedIndex + 1} of ${displayedItems.length}` : ''}
                 </p>
               </div>
-              <button
-                onClick={closeModal}
-                className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
             </div>
 
-            <div className="space-y-5 p-5">
-              {/* Preview */}
-              {mode === 'live' && selectedCategory === 'photos' ? (
-                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
-                  <img
-                    src={`${API_ORIGIN}/api/media/${selectedItem.id}/stream${tokenQuery}`}
-                    alt={selectedItem.filename}
-                    className="max-h-72 w-full object-contain"
-                  />
-                </div>
-              ) : mode === 'live' && selectedCategory === 'videos' ? (
-                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-black">
-                  <video
-                    src={`${API_ORIGIN}/api/media/${selectedItem.id}/stream${tokenQuery}`}
-                    controls
-                    playsInline
-                    className="max-h-72 w-full object-contain"
-                  />
-                </div>
-              ) : (
-                <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-4">
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-900">
-                    {renderFileIcon(selectedItem, 'h-6 w-6 text-zinc-200')}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-zinc-200">
-                      {getFileBadge(selectedItem)} File
-                    </p>
-                    <p className="truncate text-xs text-zinc-400">{selectedItem.mime_type}</p>
-                  </div>
-                </div>
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              {selectedCategory === 'photos' && mode === 'live' && (
+                <button
+                  type="button"
+                  onClick={() => setZoomed((z) => !z)}
+                  aria-label={zoomed ? 'Zoom out' : 'Zoom in'}
+                  title={zoomed ? 'Zoom out' : 'Zoom in'}
+                  className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 text-white transition hover:bg-white/20 active:scale-95"
+                >
+                  {zoomed ? <ZoomOut className="h-4 w-4" /> : <ZoomIn className="h-4 w-4" />}
+                </button>
               )}
 
-              {/* Quick Actions: Download & Open in Drive */}
-              {(mode === 'live' && !selectedIsWorkspace) || selectedItem.web_content_link ? (
-                <div className="flex flex-wrap gap-2">
+              {mode === 'live' && !selectedIsWorkspace && (
+                <a
+                  href={`${API_ORIGIN}/api/media/${selectedItem.id}/download${tokenQuery}`}
+                  download={selectedItem.filename}
+                  className="flex h-11 items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-500 active:scale-95"
+                >
+                  <Download className="h-4 w-4" />
+                  <span className="hidden sm:inline">Download</span>
+                </a>
+              )}
+
+              {selectedItem.web_content_link && (
+                <a
+                  href={selectedItem.web_content_link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex h-11 items-center gap-1.5 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white transition hover:bg-white/20 active:scale-95"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  <span className="hidden sm:inline">Open in Drive</span>
+                </a>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowInspector((v) => !v)}
+                className={`flex h-11 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition active:scale-95 ${
+                  showInspector
+                    ? 'bg-white text-slate-950'
+                    : 'bg-white/10 text-white hover:bg-white/20'
+                }`}
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+                <span className="hidden sm:inline">Manage</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Center Media Stage */}
+          <div
+            onTouchStart={handleTouchStart}
+            onTouchEnd={handleTouchEnd}
+            className="relative flex flex-1 items-center justify-center overflow-hidden p-3 sm:p-8"
+          >
+            {displayedItems.length > 1 && (
+              <button
+                type="button"
+                onClick={() => goToRelative(-1)}
+                aria-label="Previous file"
+                className="absolute left-3 top-1/2 z-20 hidden h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-md transition hover:bg-white/25 active:scale-95 md:flex"
+              >
+                <ChevronLeft className="h-6 w-6" />
+              </button>
+            )}
+
+            {mode === 'live' && selectedCategory === 'photos' ? (
+              <div className="flex max-h-full max-w-full items-center justify-center overflow-auto">
+                <img
+                  key={selectedItem.id}
+                  src={`${API_ORIGIN}/api/media/${selectedItem.id}/stream${tokenQuery}`}
+                  alt={selectedItem.filename}
+                  onClick={() => setZoomed((z) => !z)}
+                  className={`animate-modal-pop max-h-[75vh] max-w-full cursor-zoom-in rounded-xl object-contain transition-transform duration-300 ${
+                    zoomed ? 'scale-150 cursor-zoom-out sm:scale-[1.85]' : 'scale-100'
+                  }`}
+                />
+              </div>
+            ) : mode === 'live' && selectedCategory === 'videos' ? (
+              <video
+                key={selectedItem.id}
+                src={`${API_ORIGIN}/api/media/${selectedItem.id}/stream${tokenQuery}`}
+                controls
+                autoPlay
+                playsInline
+                className="animate-modal-pop max-h-[75vh] max-w-full rounded-2xl bg-black shadow-2xl"
+              />
+            ) : (
+              <div className="animate-modal-pop flex w-full max-w-md flex-col items-center rounded-3xl border border-white/10 bg-slate-900/90 p-7 text-center shadow-2xl">
+                <div
+                  className={`flex h-20 w-20 items-center justify-center rounded-3xl ${selectedCatStyle.iconBg}`}
+                >
+                  {renderFileIcon(selectedItem, 'h-10 w-10')}
+                </div>
+                <span
+                  className={`mt-4 rounded-full border px-3 py-0.5 text-xs font-bold tracking-wider ${selectedCatStyle.badge}`}
+                >
+                  {getFileBadge(selectedItem)}
+                </span>
+                <h4 className="mt-3 break-all text-base font-bold text-white">
+                  {selectedItem.filename}
+                </h4>
+                <p className="mt-1 text-xs text-slate-400">
+                  {formatBytes(selectedItem.size_bytes, selectedIsWorkspace)} •{' '}
+                  {selectedItem.mime_type}
+                </p>
+
+                <div className="mt-5 flex w-full flex-wrap gap-2">
                   {mode === 'live' && !selectedIsWorkspace && (
                     <a
                       href={`${API_ORIGIN}/api/media/${selectedItem.id}/download${tokenQuery}`}
                       download={selectedItem.filename}
-                      className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-white px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200"
+                      className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 text-xs font-semibold text-white transition hover:bg-indigo-500 active:scale-95"
                     >
-                      <Download className="h-3.5 w-3.5" />
-                      Download
+                      <Download className="h-4 w-4" />
+                      Download File
                     </a>
                   )}
                   {selectedItem.web_content_link && (
@@ -470,98 +736,216 @@ export default function GalleryView({
                       href={selectedItem.web_content_link}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2 text-xs font-medium text-zinc-200 transition hover:border-zinc-500 hover:text-white"
+                      className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-white/10 px-4 text-xs font-semibold text-white transition hover:bg-white/20 active:scale-95"
                     >
-                      <ExternalLink className="h-3.5 w-3.5" />
+                      <ExternalLink className="h-4 w-4" />
                       Open in Drive
                     </a>
                   )}
                 </div>
-              ) : null}
-
-              {/* Rename Form */}
-              <form onSubmit={handleRename} className="space-y-1.5">
-                <label className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
-                  <Pencil className="h-3.5 w-3.5" />
-                  Rename File
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={renameValue}
-                    onChange={(e) => setRenameValue(e.target.value)}
-                    disabled={busy}
-                    className="min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-white outline-none focus:border-zinc-500"
-                  />
-                  <button
-                    type="submit"
-                    disabled={busy || !renameValue.trim() || renameValue.trim() === selectedItem.filename}
-                    className="flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-zinc-200 transition hover:border-white hover:text-white disabled:opacity-40"
-                  >
-                    <Check className="h-3.5 w-3.5" />
-                    Save
-                  </button>
-                </div>
-              </form>
-
-              <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-xs text-zinc-400">
-                <Hash className="h-4 w-4 shrink-0 text-zinc-500" />
-                <span className="truncate font-mono">{selectedItem.sha256_hash}</span>
               </div>
+            )}
 
-              {/* Transfer Across Accounts */}
-              <div>
-                <div className="mb-2 flex items-center gap-2 text-xs font-medium text-zinc-300">
-                  <ArrowRightLeft className="h-3.5 w-3.5" />
-                  <span>Currently in Account #{selectedItem.account_id} — Transfer to:</span>
-                </div>
-                {selectedIsWorkspace ? (
-                  <p className="rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-xs text-zinc-400">
-                    Native Google Workspace files (Docs, Sheets, Slides) cannot be moved across accounts as raw binary files.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    {accounts.map((ac) => {
-                      const isCurrent = Number(ac.id) === Number(selectedItem.account_id);
-                      return (
-                        <button
-                          key={ac.id}
-                          disabled={isCurrent || busy}
-                          onClick={() => handleMove(ac.id)}
-                          className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-left text-xs transition ${
-                            isCurrent
-                              ? 'border-white bg-white/10 font-semibold text-white'
-                              : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-600 disabled:opacity-50'
-                          }`}
-                        >
-                          <span className="truncate">
-                            Ac #{ac.id} ({ac.email.split('@')[0]})
-                          </span>
-                          {isCurrent && <span className="text-[10px] text-emerald-400">HERE</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {actionError && (
-                <div className="flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  <span>{actionError}</span>
-                </div>
-              )}
-
+            {displayedItems.length > 1 && (
               <button
+                type="button"
+                onClick={() => goToRelative(1)}
+                aria-label="Next file"
+                className="absolute right-3 top-1/2 z-20 hidden h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-md transition hover:bg-white/25 active:scale-95 md:flex"
+              >
+                <ChevronRight className="h-6 w-6" />
+              </button>
+            )}
+          </div>
+
+          {/* Bottom Floating Bar */}
+          <div className="flex items-center justify-between gap-2 border-t border-white/10 bg-slate-950/75 px-3 py-2.5 sm:px-5">
+            <div className="flex items-center gap-1.5 md:hidden">
+              {displayedItems.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => goToRelative(-1)}
+                    aria-label="Previous file"
+                    className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 text-white active:scale-95"
+                  >
+                    <ChevronLeft className="h-5 w-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => goToRelative(1)}
+                    aria-label="Next file"
+                    className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 text-white active:scale-95"
+                  >
+                    <ChevronRight className="h-5 w-5" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="hidden text-xs text-slate-400 md:block">
+              Use <kbd className="rounded bg-white/10 px-1.5 py-0.5 text-[10px]">←</kbd>{' '}
+              <kbd className="rounded bg-white/10 px-1.5 py-0.5 text-[10px]">→</kbd> to navigate •{' '}
+              <kbd className="rounded bg-white/10 px-1.5 py-0.5 text-[10px]">Esc</kbd> to close
+            </div>
+
+            <div className="flex flex-1 items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowInspector(true)}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-white/10 px-3.5 text-xs font-semibold text-white transition hover:bg-white/20 active:scale-95"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                <span>Rename</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowInspector(true)}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-white/10 px-3.5 text-xs font-semibold text-white transition hover:bg-white/20 active:scale-95"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                <span>Move Vault</span>
+              </button>
+              <button
+                type="button"
                 disabled={busy}
                 onClick={handleDelete}
-                className="flex w-full items-center justify-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 py-2.5 text-xs font-semibold text-red-400 transition hover:bg-red-500/20 disabled:opacity-50"
+                className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-500/20 px-3.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/35 active:scale-95 disabled:opacity-50"
               >
-                <Trash2 className="h-4 w-4" />
-                {busy ? 'Processing...' : 'Delete Permanently from Drive & Index'}
+                <Trash2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Delete</span>
               </button>
             </div>
           </div>
+
+          {/* Responsive Inspector / Rename / Move Sheet */}
+          {showInspector && (
+            <div
+              className="animate-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+              onClick={() => setShowInspector(false)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="animate-sheet-up sm:animate-modal-pop max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl sm:rounded-3xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+              >
+                <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Manage File
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {formatBytes(selectedItem.size_bytes, selectedIsWorkspace)} •{' '}
+                      {selectedItem.mime_type}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowInspector(false)}
+                    className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="space-y-5">
+                  {/* Rename Form */}
+                  <form onSubmit={handleRename} className="space-y-1.5">
+                    <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      <Pencil className="h-3.5 w-3.5" />
+                      Rename File
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={renameValue}
+                        onChange={(e) => setRenameValue(e.target.value)}
+                        disabled={busy}
+                        className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-indigo-500 focus:bg-white dark:border-slate-800 dark:bg-slate-950 dark:text-white"
+                      />
+                      <button
+                        type="submit"
+                        disabled={
+                          busy || !renameValue.trim() || renameValue.trim() === selectedItem.filename
+                        }
+                        className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-indigo-600 px-4 text-xs font-semibold text-white transition hover:bg-indigo-500 active:scale-95 disabled:opacity-40"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        Save
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Move Across Vaults */}
+                  <div>
+                    <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      <ArrowRightLeft className="h-3.5 w-3.5" />
+                      <span>
+                        Currently in {selectedVault ? selectedVault.label : 'Vault'} — Transfer to:
+                      </span>
+                    </div>
+                    {selectedIsWorkspace ? (
+                      <p className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                        Native Google Workspace files (Docs, Sheets, Slides) cannot be moved across vaults as raw binary files.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {vaults.map((vault) => {
+                          const isCurrent = Number(vault.id) === Number(selectedItem.account_id);
+                          return (
+                            <button
+                              key={vault.id}
+                              type="button"
+                              disabled={isCurrent || busy}
+                              onClick={() => handleMove(vault.id)}
+                              className={`flex min-h-[44px] items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition active:scale-95 ${
+                                isCurrent
+                                  ? `${vault.color.badge} font-semibold`
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-white disabled:opacity-50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300 dark:hover:border-indigo-500/50'
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <span className={`h-2 w-2 shrink-0 rounded-full ${vault.color.dot}`} />
+                                <span className="truncate">
+                                  {vault.label} · {vault.shortEmail}
+                                </span>
+                              </span>
+                              {isCurrent && (
+                                <span className="shrink-0 text-[10px] font-bold uppercase">
+                                  Here
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                    <Hash className="h-4 w-4 shrink-0 text-slate-400" />
+                    <span className="truncate font-mono">{selectedItem.sha256_hash}</span>
+                  </div>
+
+                  {actionError && (
+                    <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+                      <AlertCircle className="h-4 w-4 shrink-0" />
+                      <span>{actionError}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleDelete}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 py-2.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-100 active:scale-95 disabled:opacity-50 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    {busy ? 'Processing...' : 'Delete Permanently from Drive & Index'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

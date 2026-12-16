@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import Navbar from './components/Navbar.jsx';
 import AuthScreen from './components/AuthScreen.jsx';
@@ -21,8 +21,11 @@ import {
   setAuthToken,
   setUnauthorizedHandler,
 } from './lib/api.js';
+import { applyTheme, getInitialTheme } from './lib/theme.js';
+import { buildVaultMap } from './lib/vaults.js';
 
 export default function App() {
+  const [theme, setTheme] = useState(() => getInitialTheme());
   const [token, setToken] = useState(() => getAuthToken());
   const [user, setUser] = useState(null);
   const [authChecking, setAuthChecking] = useState(() => Boolean(getAuthToken()));
@@ -33,7 +36,22 @@ export default function App() {
   const [accounts, setAccounts] = useState([]);
   const [media, setMedia] = useState([]);
   const [stats, setStats] = useState(null);
+  const [loadingData, setLoadingData] = useState(false);
   const [loadError, setLoadError] = useState('');
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = prev === 'dark' ? 'light' : 'dark';
+      applyTheme(next);
+      return next;
+    });
+  }, []);
+
+  const { vaults, vaultById } = useMemo(() => buildVaultMap(accounts), [accounts]);
 
   const handleLogout = useCallback(() => {
     clearAuthToken();
@@ -53,6 +71,7 @@ export default function App() {
 
   const loadAll = useCallback(async () => {
     setLoadError('');
+    setLoadingData(true);
     try {
       const [h, acData, mediaData, statData] = await Promise.all([
         fetchHealth(),
@@ -69,6 +88,8 @@ export default function App() {
       if (err.status === 401) return;
       console.error('Failed to load initial data:', err);
       setLoadError(err.message || 'Failed to connect to PhotoVault API');
+    } finally {
+      setLoadingData(false);
     }
   }, []);
 
@@ -173,65 +194,79 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-300">
-        <div className="flex items-center gap-2 text-xs">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          <span>Verifying session...</span>
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
+        <div className="flex items-center gap-2.5 text-xs font-medium">
+          <Loader2 className="h-4 w-4 animate-spin text-indigo-600 dark:text-indigo-400" />
+          <span>Unlocking your PhotoVault...</span>
         </div>
       </div>
     );
   }
 
   if (!token || !user) {
-    return <AuthScreen onAuthSuccess={handleAuthSuccess} />;
+    return (
+      <AuthScreen
+        onAuthSuccess={handleAuthSuccess}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+    );
   }
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100">
+    <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
       <Navbar
         activeTab={activeTab}
         setActiveTab={setActiveTab}
-        accounts={accounts}
+        vaults={vaults}
         mode={mode}
         health={health}
         user={user}
         onLogout={handleLogout}
+        theme={theme}
+        onToggleTheme={toggleTheme}
       />
 
-      <main className="mx-auto max-w-6xl px-4 py-6">
+      <main className="mx-auto max-w-7xl px-4 pb-24 pt-5 sm:py-6 md:pb-10">
         {loadError && (
-          <div className="mb-6 flex items-center justify-between gap-4 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-300">
+          <div className="mb-5 flex items-center justify-between gap-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
             <span>{loadError}</span>
             <button
               onClick={loadAll}
-              className="shrink-0 rounded-lg border border-red-400/40 px-2.5 py-1 font-medium text-red-200 hover:bg-red-500/20"
+              className="shrink-0 rounded-xl border border-rose-300 bg-white px-3 py-1.5 font-semibold text-rose-700 transition hover:bg-rose-100 active:scale-95 dark:border-rose-500/40 dark:bg-rose-950/60 dark:text-rose-200"
             >
               Retry
             </button>
           </div>
         )}
+
         {activeTab === 'gallery' && (
           <GalleryView
             media={media}
-            accounts={accounts}
+            vaults={vaults}
+            vaultById={vaultById}
             mode={mode}
+            loading={loadingData}
             onMoveItem={handleMoveItem}
             onDeleteItem={handleDeleteItem}
             onRenameItem={handleRenameItem}
           />
         )}
+
         {activeTab === 'storage' && (
           <StorageHub
-            accounts={accounts}
-            mode={mode}
+            vaults={vaults}
+            loading={loadingData}
             onSetActive={handleSetActive}
             onRefreshQuotas={handleRefreshQuotas}
             onScanComplete={loadAll}
           />
         )}
+
         {activeTab === 'sync' && (
           <SmartSyncView
-            accounts={accounts}
+            vaults={vaults}
+            vaultById={vaultById}
             stats={stats}
             onUploadComplete={loadAll}
           />
