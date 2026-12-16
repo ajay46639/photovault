@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowRightLeft,
   Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -13,6 +14,8 @@ import {
   Film,
   Hash,
   Image as ImageIcon,
+  Loader2,
+  MoreVertical,
   Pencil,
   Search,
   Share2,
@@ -161,25 +164,60 @@ export default function GalleryView({
   onMoveItem,
   onDeleteItem,
   onRenameItem,
+  onRefreshData,
 }) {
   const [filterAccountId, setFilterAccountId] = useState(0);
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('newest');
 
+  // Card 3-dot popover & quick modals
+  const [openMenuId, setOpenMenuId] = useState(null);
+  const [moveModalItems, setMoveModalItems] = useState(null); // array of items or null
+  const [deleteConfirmItems, setDeleteConfirmItems] = useState(null); // array of items or null
+
+  // Bulk Select state
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [bulkProgress, setBulkProgress] = useState(null); // { action: 'Moving'|'Deleting', current, total }
+
+  // Lightbox state
   const [selectedItem, setSelectedItem] = useState(null);
   const [showInspector, setShowInspector] = useState(false);
   const [zoomed, setZoomed] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
-  const [shareToast, setShareToast] = useState('');
+  const [toastMessage, setToastMessage] = useState('');
   const [failedThumbIds, setFailedThumbIds] = useState(() => new Set());
 
   const touchStartRef = useRef(null);
 
   const authToken = getAuthToken();
   const tokenQuery = authToken ? `?token=${encodeURIComponent(authToken)}` : '';
+  const showVaultBadge = filterAccountId === 0;
+
+  function showToast(msg) {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(''), 2800);
+  }
+
+  // Close 3-dot menu on outside click or Escape
+  useEffect(() => {
+    if (!openMenuId) return;
+    function handleClose() {
+      setOpenMenuId(null);
+    }
+    function handleKey(e) {
+      if (e.key === 'Escape') setOpenMenuId(null);
+    }
+    document.addEventListener('click', handleClose);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('click', handleClose);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [openMenuId]);
 
   const accountFiltered = useMemo(() => {
     if (filterAccountId === 0) return media;
@@ -228,6 +266,14 @@ export default function GalleryView({
     return displayedItems.findIndex((i) => Number(i.id) === Number(selectedItem.id));
   }, [displayedItems, selectedItem]);
 
+  const allDisplayedSelected =
+    displayedItems.length > 0 && displayedItems.every((item) => selectedIds.has(item.id));
+
+  const selectedObjects = useMemo(
+    () => media.filter((m) => selectedIds.has(m.id)),
+    [media, selectedIds]
+  );
+
   const openLightbox = useCallback((item, openDrawer = false) => {
     setActionError('');
     setZoomed(false);
@@ -256,7 +302,7 @@ export default function GalleryView({
     [displayedItems, selectedIndex]
   );
 
-  // Keyboard navigation in Lightbox
+  // Keyboard navigation in Lightbox & modals
   useEffect(() => {
     if (!selectedItem) return;
     function onKeyDown(e) {
@@ -268,7 +314,9 @@ export default function GalleryView({
         return;
       }
       if (e.key === 'Escape') {
-        if (showInspector) setShowInspector(false);
+        if (deleteConfirmItems) setDeleteConfirmItems(null);
+        else if (moveModalItems) setMoveModalItems(null);
+        else if (showInspector) setShowInspector(false);
         else closeLightbox();
       } else if (e.key === 'ArrowLeft') {
         goToRelative(-1);
@@ -278,7 +326,7 @@ export default function GalleryView({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedItem, showInspector, closeLightbox, goToRelative]);
+  }, [selectedItem, showInspector, moveModalItems, deleteConfirmItems, closeLightbox, goToRelative]);
 
   function handleTouchStart(e) {
     if (zoomed || e.touches.length !== 1) return;
@@ -307,6 +355,32 @@ export default function GalleryView({
     });
   }
 
+  function toggleCardSelection(itemId) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  }
+
+  function toggleSelectAllDisplayed() {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allDisplayedSelected) {
+        for (const item of displayedItems) next.delete(item.id);
+      } else {
+        for (const item of displayedItems) next.add(item.id);
+      }
+      return next;
+    });
+  }
+
+  function exitSelectMode() {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  }
+
   async function handleShareItem(e, item) {
     e?.stopPropagation();
     if (!item) return;
@@ -323,13 +397,11 @@ export default function GalleryView({
         downloadUrl,
       });
       if (res?.method === 'copied') {
-        setShareToast(`Download link copied for ${item.filename}`);
-        setTimeout(() => setShareToast(''), 2600);
+        showToast(`Download link copied for ${item.filename}`);
       }
     } catch (err) {
       setActionError(err.message || 'Failed to share file');
-      setShareToast(err.message || 'Failed to share file');
-      setTimeout(() => setShareToast(''), 2600);
+      showToast(err.message || 'Failed to share file');
     }
   }
 
@@ -366,18 +438,78 @@ export default function GalleryView({
     }
   }
 
-  async function handleDelete() {
-    if (!selectedItem) return;
-    setBusy(true);
-    setActionError('');
-    try {
-      await onDeleteItem(selectedItem.id);
-      closeLightbox();
-    } catch (err) {
-      setActionError(err.message || 'Failed to delete item');
-    } finally {
-      setBusy(false);
+  async function executeBatchMove(itemsToMove, targetVaultId) {
+    if (!itemsToMove?.length) return;
+    const eligible = itemsToMove.filter(
+      (it) => Number(it.account_id) !== Number(targetVaultId) && !isGoogleWorkspaceDoc(it)
+    );
+    const skippedCount = itemsToMove.length - eligible.length;
+
+    if (eligible.length === 0) {
+      setMoveModalItems(null);
+      showToast('Selected items are already in that vault or are native Google Docs.');
+      return;
     }
+
+    setBusy(true);
+    setBulkProgress({ action: 'Moving', current: 0, total: eligible.length });
+    let movedCount = 0;
+    let failedCount = 0;
+
+    for (let i = 0; i < eligible.length; i += 1) {
+      setBulkProgress({ action: 'Moving', current: i + 1, total: eligible.length });
+      try {
+        await onMoveItem(eligible[i].id, targetVaultId, { skipReload: true });
+        movedCount += 1;
+      } catch {
+        failedCount += 1;
+      }
+    }
+
+    setBulkProgress(null);
+    setBusy(false);
+    setMoveModalItems(null);
+    if (selectMode) exitSelectMode();
+    if (onRefreshData) await onRefreshData().catch(() => {});
+
+    const targetLabel = vaultById.get(Number(targetVaultId))?.label || 'target vault';
+    const parts = [`Moved ${movedCount} to ${targetLabel}`];
+    if (skippedCount > 0) parts.push(`${skippedCount} skipped`);
+    if (failedCount > 0) parts.push(`${failedCount} failed`);
+    showToast(parts.join(' • '));
+  }
+
+  async function executeBatchDelete(itemsToDelete) {
+    if (!itemsToDelete?.length) return;
+    setBusy(true);
+    setBulkProgress({ action: 'Deleting', current: 0, total: itemsToDelete.length });
+    let deletedCount = 0;
+    let failedCount = 0;
+
+    for (let i = 0; i < itemsToDelete.length; i += 1) {
+      setBulkProgress({ action: 'Deleting', current: i + 1, total: itemsToDelete.length });
+      try {
+        await onDeleteItem(itemsToDelete[i].id, { skipReload: true });
+        deletedCount += 1;
+      } catch {
+        failedCount += 1;
+      }
+    }
+
+    setBulkProgress(null);
+    setBusy(false);
+    setDeleteConfirmItems(null);
+    if (selectedItem && itemsToDelete.some((it) => Number(it.id) === Number(selectedItem.id))) {
+      closeLightbox();
+    }
+    if (selectMode) exitSelectMode();
+    if (onRefreshData) await onRefreshData().catch(() => {});
+
+    showToast(
+      failedCount > 0
+        ? `Deleted ${deletedCount} • ${failedCount} failed`
+        : `Deleted ${deletedCount} ${deletedCount === 1 ? 'file' : 'files'}`
+    );
   }
 
   const selectedVault = selectedItem ? vaultById.get(Number(selectedItem.account_id)) : null;
@@ -387,10 +519,20 @@ export default function GalleryView({
 
   return (
     <div className="animate-fade-in space-y-4">
-      {/* Share Feedback Toast */}
-      {shareToast && (
-        <div className="animate-fade-in fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-lg md:bottom-8 dark:bg-white dark:text-slate-950">
-          {shareToast}
+      {/* Feedback Toast */}
+      {toastMessage && (
+        <div className="animate-fade-in fixed bottom-24 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-xl md:bottom-8 dark:bg-white dark:text-slate-950">
+          {toastMessage}
+        </div>
+      )}
+
+      {/* Live Bulk Progress Banner */}
+      {bulkProgress && (
+        <div className="fixed left-1/2 top-20 z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-indigo-400/40 bg-slate-900/95 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur-md">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
+          <span>
+            {bulkProgress.action} {bulkProgress.current} of {bulkProgress.total}...
+          </span>
         </div>
       )}
 
@@ -432,7 +574,7 @@ export default function GalleryView({
         })}
       </div>
 
-      {/* Category Filter Tabs + Search & Sort Controls */}
+      {/* Category Filter Tabs + Search, Sort & Select Toolbar */}
       <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/90 bg-white p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between dark:border-slate-800 dark:bg-slate-900/80">
         <div className="no-scrollbar -mx-1 flex items-center gap-1.5 overflow-x-auto px-1 sm:flex-wrap">
           {CATEGORY_TABS.map((tab) => {
@@ -458,7 +600,7 @@ export default function GalleryView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 sm:w-56 sm:flex-none">
+          <div className="relative min-w-[140px] flex-1 sm:w-48 sm:flex-none">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
@@ -478,6 +620,30 @@ export default function GalleryView({
             <option value="largest">Sort: Largest First</option>
             <option value="name">Sort: Name A-Z</option>
           </select>
+
+          {selectMode && displayedItems.length > 0 && (
+            <button
+              type="button"
+              onClick={toggleSelectAllDisplayed}
+              className="min-h-[40px] rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 active:scale-95 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300"
+            >
+              {allDisplayedSelected ? 'Deselect All' : 'Select All'}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+            disabled={displayedItems.length === 0 && !selectMode}
+            className={`flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition active:scale-95 disabled:opacity-40 ${
+              selectMode
+                ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-white dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+            }`}
+          >
+            <CheckSquare className="h-3.5 w-3.5" />
+            <span>{selectMode ? 'Cancel' : 'Select'}</span>
+          </button>
         </div>
       </div>
 
@@ -511,117 +677,355 @@ export default function GalleryView({
             const grad = item.gradient || ['#4f46e5', '#1e1b4b'];
             const itemVault = vaultById.get(Number(item.account_id));
             const isWorkspace = isGoogleWorkspaceDoc(item);
+            const isSelected = selectedIds.has(item.id);
+            const menuOpen = openMenuId === item.id;
 
             return (
               <div
                 key={item.id}
                 role="button"
                 tabIndex={0}
-                onClick={() => openLightbox(item)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
+                onClick={() => {
+                  if (selectMode) {
+                    toggleCardSelection(item.id);
+                  } else {
+                    setOpenMenuId(null);
                     openLightbox(item);
                   }
                 }}
-                className="group relative aspect-square cursor-pointer overflow-hidden rounded-2xl border border-slate-200/90 bg-white text-left shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-500/50"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    if (selectMode) toggleCardSelection(item.id);
+                    else openLightbox(item);
+                  }
+                }}
+                className={`group relative aspect-square cursor-pointer rounded-2xl border bg-white text-left shadow-sm transition duration-200 focus:outline-none dark:bg-slate-900 ${
+                  menuOpen ? 'z-30' : 'z-0'
+                } ${
+                  isSelected
+                    ? 'border-indigo-500 ring-2 ring-indigo-500'
+                    : 'border-slate-200/90 hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-lg dark:border-slate-800 dark:hover:border-indigo-500/50'
+                }`}
               >
-                {showThumb ? (
-                  <img
-                    src={`${API_ORIGIN}/api/media/${item.id}/thumbnail${tokenQuery}`}
-                    alt={item.filename}
-                    loading="lazy"
-                    onError={() => markThumbFailed(item.id)}
-                    className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
-                  />
-                ) : mode === 'demo' && isVisualMedia ? (
-                  <div
-                    className="h-full w-full transition duration-300 group-hover:scale-[1.03]"
-                    style={{
-                      background: `linear-gradient(135deg, ${grad[0]}, ${grad[1]})`,
-                    }}
-                  />
-                ) : (
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-50 pb-9 transition duration-300 group-hover:bg-slate-100/80 dark:bg-slate-950/90 dark:group-hover:bg-slate-900">
+                {/* Inner Clipped Visual Layer */}
+                <div className="relative h-full w-full overflow-hidden rounded-2xl">
+                  {showThumb ? (
+                    <img
+                      src={`${API_ORIGIN}/api/media/${item.id}/thumbnail${tokenQuery}`}
+                      alt={item.filename}
+                      loading="lazy"
+                      onError={() => markThumbFailed(item.id)}
+                      className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+                    />
+                  ) : mode === 'demo' && isVisualMedia ? (
                     <div
-                      className={`flex h-14 w-14 items-center justify-center rounded-2xl transition duration-300 group-hover:scale-105 ${catStyle.iconBg}`}
-                    >
-                      {renderFileIcon(item, 'h-7 w-7')}
+                      className="h-full w-full transition duration-300 group-hover:scale-[1.03]"
+                      style={{
+                        background: `linear-gradient(135deg, ${grad[0]}, ${grad[1]})`,
+                      }}
+                    />
+                  ) : (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-slate-50 pb-9 transition duration-300 group-hover:bg-slate-100/80 dark:bg-slate-950/90 dark:group-hover:bg-slate-900">
+                      <div
+                        className={`flex h-14 w-14 items-center justify-center rounded-2xl transition duration-300 group-hover:scale-105 ${catStyle.iconBg}`}
+                      >
+                        {renderFileIcon(item, 'h-7 w-7')}
+                      </div>
+                      <span
+                        className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${catStyle.badge}`}
+                      >
+                        {getFileBadge(item)}
+                      </span>
                     </div>
-                    <span
-                      className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${catStyle.badge}`}
-                    >
-                      {getFileBadge(item)}
-                    </span>
-                  </div>
-                )}
-
-                {/* One-Click Download & Share Buttons on Card */}
-                <div className="absolute left-2 top-2 z-10 flex items-center gap-1.5 opacity-100 transition md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
-                  {mode === 'live' && !isWorkspace ? (
-                    <a
-                      href={`${API_ORIGIN}/api/media/${item.id}/download${tokenQuery}`}
-                      download={item.filename}
-                      onClick={(e) => e.stopPropagation()}
-                      title={`Download ${item.filename}`}
-                      aria-label={`Download ${item.filename}`}
-                      className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950/70 text-white shadow-sm backdrop-blur-md transition hover:bg-indigo-600 active:scale-95"
-                    >
-                      <Download className="h-4 w-4" />
-                    </a>
-                  ) : isWorkspace && item.web_content_link ? (
-                    <a
-                      href={item.web_content_link}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      title="Open in Drive"
-                      aria-label={`Open ${item.filename} in Drive`}
-                      className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950/70 text-white shadow-sm backdrop-blur-md transition hover:bg-indigo-600 active:scale-95"
-                    >
-                      <ExternalLink className="h-4 w-4" />
-                    </a>
-                  ) : null}
-
-                  {mode === 'live' && (
-                    <button
-                      type="button"
-                      onClick={(e) => handleShareItem(e, item)}
-                      title={`Share ${item.filename}`}
-                      aria-label={`Share ${item.filename}`}
-                      className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950/70 text-white shadow-sm backdrop-blur-md transition hover:bg-indigo-600 active:scale-95"
-                    >
-                      <Share2 className="h-4 w-4" />
-                    </button>
                   )}
+
+                  {isVideo && showThumb && (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                      <div className="rounded-full bg-slate-950/65 p-3 shadow-lg backdrop-blur-md transition group-hover:scale-110">
+                        <Film className="h-5 w-5 text-white" />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent p-2.5 pt-6">
+                    <p className="truncate text-xs font-semibold text-white">{item.filename}</p>
+                    <p className="text-[11px] text-slate-300">
+                      {formatBytes(item.size_bytes, isWorkspace)}
+                    </p>
+                  </div>
                 </div>
 
-                {/* Color-Coded Per-User Vault Pill */}
-                <span
-                  className={`absolute right-2 top-2 rounded-full border px-2 py-0.5 text-[10px] font-bold shadow-sm backdrop-blur-md ${
-                    itemVault ? itemVault.color.solidBadge : 'border-white/20 bg-slate-900/80 text-white'
-                  }`}
-                >
-                  {itemVault ? itemVault.label : 'Vault'}
-                </span>
-
-                {isVideo && showThumb && (
-                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                    <div className="rounded-full bg-slate-950/65 p-3 shadow-lg backdrop-blur-md transition group-hover:scale-110">
-                      <Film className="h-5 w-5 text-white" />
-                    </div>
-                  </div>
+                {/* Selection Mode Checkbox (Top-Left) */}
+                {selectMode && (
+                  <span
+                    className={`absolute left-2 top-2 z-20 flex h-6 w-6 items-center justify-center rounded-full border shadow-sm transition ${
+                      isSelected
+                        ? 'border-indigo-600 bg-indigo-600 text-white'
+                        : 'border-white/85 bg-black/45 text-transparent backdrop-blur-sm'
+                    }`}
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                  </span>
                 )}
 
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent p-2.5 pt-6">
-                  <p className="truncate text-xs font-semibold text-white">{item.filename}</p>
-                  <p className="text-[11px] text-slate-300">
-                    {formatBytes(item.size_bytes, isWorkspace)}
-                  </p>
+                {/* Top-Right: Conditional Compact Vault Badge + 3-Dot Action Menu */}
+                <div className="absolute right-1.5 top-1.5 z-20 flex items-center gap-1">
+                  {showVaultBadge && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/45 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white/95 backdrop-blur-md">
+                      {itemVault && (
+                        <span className={`h-1.5 w-1.5 rounded-full ${itemVault.color.dot}`} />
+                      )}
+                      <span>{itemVault ? itemVault.label : 'Vault'}</span>
+                    </span>
+                  )}
+
+                  {!selectMode && (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenMenuId((prev) => (prev === item.id ? null : item.id));
+                        }}
+                        aria-label={`Actions for ${item.filename}`}
+                        className="flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition hover:bg-black/75 active:scale-95"
+                      >
+                        <MoreVertical className="h-3.5 w-3.5" />
+                      </button>
+
+                      {menuOpen && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="animate-modal-pop absolute right-0 top-8 z-40 w-44 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 text-slate-800 shadow-xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        >
+                          {mode === 'live' && !isWorkspace ? (
+                            <a
+                              href={`${API_ORIGIN}/api/media/${item.id}/download${tokenQuery}`}
+                              download={item.filename}
+                              onClick={() => setOpenMenuId(null)}
+                              className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium transition hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Download className="h-3.5 w-3.5 text-indigo-500" />
+                              <span>Download</span>
+                            </a>
+                          ) : item.web_content_link ? (
+                            <a
+                              href={item.web_content_link}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => setOpenMenuId(null)}
+                              className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium transition hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5 text-indigo-500" />
+                              <span>Open in Drive</span>
+                            </a>
+                          ) : null}
+
+                          {mode === 'live' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                setOpenMenuId(null);
+                                handleShareItem(e, item);
+                              }}
+                              className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium transition hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <Share2 className="h-3.5 w-3.5 text-sky-500" />
+                              <span>Share</span>
+                            </button>
+                          )}
+
+                          {!isWorkspace && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                setMoveModalItems([item]);
+                              }}
+                              className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-medium transition hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              <ArrowRightLeft className="h-3.5 w-3.5 text-emerald-500" />
+                              <span>Move to Vault</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenMenuId(null);
+                              setDeleteConfirmItems([item]);
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-rose-600 transition hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Floating Bulk Action Bar (above mobile bottom nav) */}
+      {selectMode && selectedIds.size > 0 && (
+        <div className="animate-sheet-up fixed inset-x-3 bottom-20 z-40 mx-auto flex max-w-lg items-center justify-between gap-2 rounded-2xl border border-indigo-500/30 bg-slate-900/95 px-3.5 py-2.5 text-white shadow-2xl backdrop-blur-xl md:bottom-6">
+          <span className="text-xs font-semibold">
+            {selectedIds.size} selected
+          </span>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setMoveModalItems(selectedObjects)}
+              className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-indigo-600 px-3 text-xs font-semibold text-white transition hover:bg-indigo-500 active:scale-95 disabled:opacity-50"
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5" />
+              <span>Move</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setDeleteConfirmItems(selectedObjects)}
+              className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white transition hover:bg-rose-500 active:scale-95 disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={exitSelectMode}
+              aria-label="Exit selection mode"
+              className="flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 text-white transition hover:bg-white/20 active:scale-95 disabled:opacity-50"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Vault Picker Modal (Single 3-Dot Move OR Bulk Move) */}
+      {moveModalItems && (
+        <div
+          className="animate-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/65 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => !busy && setMoveModalItems(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="animate-sheet-up sm:animate-modal-pop w-full max-w-md rounded-t-3xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl sm:rounded-3xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+          >
+            <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+              <div>
+                <h4 className="text-sm font-bold">
+                  Move {moveModalItems.length === 1 ? 'File' : `${moveModalItems.length} Files`} to Vault
+                </h4>
+                <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                  {moveModalItems.length === 1
+                    ? moveModalItems[0].filename
+                    : 'Choose destination Google Drive vault'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setMoveModalItems(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid gap-2">
+              {vaults.map((vault) => {
+                const isSameSingle =
+                  moveModalItems.length === 1 &&
+                  Number(moveModalItems[0].account_id) === Number(vault.id);
+                return (
+                  <button
+                    key={vault.id}
+                    type="button"
+                    disabled={busy || isSameSingle}
+                    onClick={() => executeBatchMove(moveModalItems, vault.id)}
+                    className={`flex min-h-[46px] items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs transition active:scale-95 ${
+                      isSameSingle
+                        ? `${vault.color.badge} font-semibold opacity-70`
+                        : 'border-slate-200 bg-slate-50 font-medium text-slate-800 hover:border-indigo-400 hover:bg-indigo-50/50 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-indigo-500/50'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <span className={`h-2.5 w-2.5 rounded-full ${vault.color.dot}`} />
+                      <span>
+                        {vault.label} · {vault.shortEmail}
+                      </span>
+                    </span>
+                    {isSameSingle && <span className="text-[10px] font-bold uppercase">Current</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal (Single 3-Dot Delete OR Bulk Delete) */}
+      {deleteConfirmItems && (
+        <div
+          className="animate-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/65 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => !busy && setDeleteConfirmItems(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="animate-sheet-up sm:animate-modal-pop w-full max-w-sm rounded-t-3xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl sm:rounded-3xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Delete{' '}
+                  {deleteConfirmItems.length === 1
+                    ? 'file'
+                    : `${deleteConfirmItems.length} items`}{' '}
+                  permanently?
+                </h4>
+                <p className="mt-1 break-words text-xs text-slate-500 dark:text-slate-400">
+                  {deleteConfirmItems.length === 1
+                    ? `"${deleteConfirmItems[0].filename}" will be permanently deleted from Google Drive and your vault index.`
+                    : `All ${deleteConfirmItems.length} selected files will be permanently deleted from Google Drive and your vault index.`}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setDeleteConfirmItems(null)}
+                className="min-h-[44px] flex-1 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 active:scale-95 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => executeBatchDelete(deleteConfirmItems)}
+                className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-600 text-xs font-semibold text-white transition hover:bg-rose-500 active:scale-95 disabled:opacity-50"
+              >
+                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Delete Permanently
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -784,20 +1188,7 @@ export default function GalleryView({
                 </p>
 
                 <div className="mt-5 flex w-full flex-wrap gap-2">
-                  {mode === 'live' && (
-                <button
-                  type="button"
-                  onClick={(e) => handleShareItem(e, selectedItem)}
-                  aria-label="Share file"
-                  title="Share file"
-                  className="flex h-11 items-center gap-1.5 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white transition hover:bg-white/20 active:scale-95"
-                >
-                  <Share2 className="h-4 w-4" />
-                  <span className="hidden sm:inline">Share</span>
-                </button>
-              )}
-
-              {mode === 'live' && !selectedIsWorkspace && (
+                  {mode === 'live' && !selectedIsWorkspace && (
                     <a
                       href={`${API_ORIGIN}/api/media/${selectedItem.id}/download${tokenQuery}`}
                       download={selectedItem.filename}
@@ -885,7 +1276,7 @@ export default function GalleryView({
               <button
                 type="button"
                 disabled={busy}
-                onClick={handleDelete}
+                onClick={() => setDeleteConfirmItems([selectedItem])}
                 className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-500/20 px-3.5 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/35 active:scale-95 disabled:opacity-50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -1012,7 +1403,7 @@ export default function GalleryView({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={handleDelete}
+                    onClick={() => setDeleteConfirmItems([selectedItem])}
                     className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-rose-200 bg-rose-50 py-2.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-100 active:scale-95 disabled:opacity-50 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
                   >
                     <Trash2 className="h-4 w-4" />

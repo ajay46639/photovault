@@ -191,7 +191,7 @@ export default function App() {
     if (res.accounts) setAccounts(res.accounts);
   }
 
-  async function handleMoveItem(mediaId, targetAccountId) {
+  async function handleMoveItem(mediaId, targetAccountId, { skipReload = false } = {}) {
     const res = await moveMediaItem(mediaId, targetAccountId);
     if (res.mode === 'demo') {
       let updatedItem = null;
@@ -206,15 +206,18 @@ export default function App() {
       );
       return updatedItem;
     } else {
-      await loadAll();
+      setMedia((prev) =>
+        prev.map((m) => (Number(m.id) === Number(mediaId) ? res.item : m))
+      );
+      if (!skipReload) await loadAll();
       return res.item;
     }
   }
 
-  async function handleDeleteItem(mediaId) {
+  async function handleDeleteItem(mediaId, { skipReload = false } = {}) {
     await deleteMediaItem(mediaId);
     setMedia((prev) => prev.filter((m) => Number(m.id) !== Number(mediaId)));
-    if (mode === 'live') await loadAll();
+    if (mode === 'live' && !skipReload) await loadAll();
   }
 
   async function handleRenameItem(mediaId, filename) {
@@ -317,6 +320,7 @@ export default function App() {
             onMoveItem={handleMoveItem}
             onDeleteItem={handleDeleteItem}
             onRenameItem={handleRenameItem}
+            onRefreshData={loadAll}
           />
         )}
 
