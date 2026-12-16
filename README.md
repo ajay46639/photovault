@@ -7,7 +7,7 @@
 ### *Unified Multi-Cloud Photo & File Vault*
 
 [![Live Demo](https://img.shields.io/badge/Live_Demo-photovault--lake.vercel.app-4F46E5?style=for-the-badge&logo=vercel&logoColor=white)](https://photovault-lake.vercel.app/)
-[![Download Android APK](https://img.shields.io/badge/Download_APK-Latest_Release-10B981?style=for-the-badge&logo=android&logoColor=white)](https://github.com/ajay46639/photovault/releases/latest)
+[![Download Android APK](https://img.shields.io/badge/Download_APK-PhotoVault_v1.0.0-10B981?style=for-the-badge&logo=android&logoColor=white)](https://photovault-lake.vercel.app/PhotoVault-v1.0.0.apk)
 [![Portfolio](https://img.shields.io/badge/More_Projects-apcreationz.vercel.app-7C3AED?style=for-the-badge&logo=googlechrome&logoColor=white)](https://apcreationz.vercel.app)
 
 <br />
@@ -116,8 +116,8 @@ npm run dev
 
 ## Android APK Build & Releases
 
-### Option 1: Download Pre-Built APK
-Grab the latest `PhotoVault-v*.apk` directly from the [GitHub Releases](https://github.com/ajay46639/photovault/releases/latest) page.
+### Option 1: Direct APK Download
+Download `PhotoVault-v1.0.0.apk` directly from [photovault-lake.vercel.app/PhotoVault-v1.0.0.apk](https://photovault-lake.vercel.app/PhotoVault-v1.0.0.apk) (or from the **On Device** tab in the web app).
 
 ### Option 2: Build APK Locally with Capacitor & Gradle (JDK 17/21 + Android SDK)
 
