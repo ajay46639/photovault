@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Cloud, Lock, Mail, AlertCircle, Loader2, Sun, Moon, Sparkles } from 'lucide-react';
+import { Lock, Mail, AlertCircle, Loader2, Sun, Moon, Sparkles } from 'lucide-react';
 import { loginUser, registerUser } from '../lib/api.js';
 import Footer from './Footer.jsx';
 
@@ -52,9 +52,11 @@ export default function AuthScreen({ onAuthSuccess, theme, onToggleTheme }) {
 
       <div className="animate-modal-pop relative w-full max-w-md rounded-3xl border border-slate-200/90 bg-white/95 p-7 shadow-xl shadow-slate-200/60 backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/85 dark:shadow-2xl dark:shadow-black/40">
         <div className="mb-6 flex items-center gap-3.5">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-500/25">
-            <Cloud className="h-6 w-6" />
-          </div>
+          <img
+            src="/logo.png"
+            alt="PhotoVault"
+            className="h-12 w-12 shrink-0 rounded-full object-cover shadow-md shadow-indigo-500/20 ring-1 ring-slate-200 dark:ring-white/15"
+          />
           <div>
             <div className="flex items-center gap-1.5">
               <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">

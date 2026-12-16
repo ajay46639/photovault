@@ -124,8 +124,15 @@ export default function PinGateScreen({ onUnlock, theme, onToggleTheme }) {
 
       <div className="animate-modal-pop relative w-full max-w-md rounded-3xl border border-slate-200/90 bg-white/95 p-7 shadow-xl shadow-slate-200/60 backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/85 dark:shadow-2xl dark:shadow-black/40">
         <div className="flex flex-col items-center text-center">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-500/25">
-            <KeyRound className="h-7 w-7" />
+          <div className="relative">
+            <img
+              src="/logo.png"
+              alt="PhotoVault"
+              className="h-16 w-16 rounded-full object-cover shadow-lg shadow-indigo-500/20 ring-1 ring-slate-200 dark:ring-white/15"
+            />
+            <span className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full bg-indigo-600 text-white shadow-md">
+              <KeyRound className="h-3.5 w-3.5" />
+            </span>
           </div>
           <h1 className="mt-4 text-xl font-bold tracking-tight text-slate-900 dark:text-white">
             Site Access Protected
