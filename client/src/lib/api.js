@@ -126,6 +126,10 @@ export async function refreshAccountQuotas() {
   return requestJson('/accounts/refresh-quotas', { method: 'POST' }, 'Failed to refresh quotas');
 }
 
+export async function scanDriveMedia() {
+  return requestJson('/accounts/scan-drive', { method: 'POST' }, 'Failed to scan Google Drive media');
+}
+
 export async function fetchMedia(accountId = 0) {
   const qs = accountId ? `?accountId=${accountId}` : '';
   return requestJson(`/media${qs}`, {}, 'Failed to fetch media');

@@ -2,12 +2,14 @@ import express from 'express';
 import multer from 'multer';
 import fs from 'fs';
 import os from 'os';
+import { Readable } from 'stream';
 import { env, isDbConfigured } from '../config/env.js';
 import { query } from '../db/pool.js';
 import { computeFileSha256 } from '../services/hasher.js';
 import {
   deleteFileFromDrive,
   ensureVaultFolder,
+  getAccessTokenForRefreshToken,
   getDriveForRefreshToken,
   getStorageQuota,
   streamDownloadFromDrive,
@@ -164,6 +166,88 @@ router.post('/upload', upload.array('files', 50), async (req, res) => {
   }
 });
 
+function pipeStreamWithCleanup(stream, contentType, res, cacheControl = '') {
+  res.setHeader('Content-Type', contentType || 'application/octet-stream');
+  if (cacheControl) res.setHeader('Cache-Control', cacheControl);
+
+  stream.on('error', (streamErr) => {
+    if (!res.headersSent) {
+      res.status(500).json({ error: streamErr.message });
+    } else {
+      res.destroy(streamErr);
+    }
+  });
+  res.on('close', () => {
+    if (!stream.destroyed) stream.destroy();
+  });
+  stream.pipe(res);
+}
+
+async function getOwnedMediaItem(mediaId, userId) {
+  const { rows } = await query(
+    `SELECT m.*, a.refresh_token FROM media_items m
+     JOIN accounts a ON m.account_id = a.id
+     WHERE m.id = $1 AND m.user_id = $2 AND a.user_id = $2`,
+    [mediaId, userId]
+  );
+  return rows[0] || null;
+}
+
+async function fetchDriveThumbnailResponse(thumbnailUrl, accessToken) {
+  const resp = await fetch(thumbnailUrl, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!resp.ok || !resp.body) return null;
+  return resp;
+}
+
+// Fast thumbnail proxy for Gallery grid tiles (falls back to full Drive stream if unavailable)
+router.get('/:id/thumbnail', async (req, res) => {
+  try {
+    if (!isDbConfigured()) return res.status(404).end();
+    const mediaId = parsePositiveIntId(req.params.id);
+    if (!mediaId) return res.status(400).json({ error: 'Invalid media ID' });
+
+    const item = await getOwnedMediaItem(mediaId, req.user.id);
+    if (!item) return res.status(404).end();
+
+    const accessToken = await getAccessTokenForRefreshToken(item.refresh_token);
+    let thumbResp = item.thumbnail_link
+      ? await fetchDriveThumbnailResponse(item.thumbnail_link, accessToken).catch(() => null)
+      : null;
+
+    // Refresh expired/missing Drive thumbnailLink once before falling back to full download
+    if (!thumbResp) {
+      const drive = getDriveForRefreshToken(item.refresh_token);
+      const meta = await drive.files
+        .get({ fileId: item.drive_file_id, fields: 'thumbnailLink' })
+        .catch(() => null);
+      const freshLink = meta?.data?.thumbnailLink;
+      if (freshLink) {
+        await query(
+          'UPDATE media_items SET thumbnail_link = $1 WHERE id = $2 AND user_id = $3',
+          [freshLink, item.id, req.user.id]
+        ).catch(() => {});
+        thumbResp = await fetchDriveThumbnailResponse(freshLink, accessToken).catch(() => null);
+      }
+    }
+
+    if (thumbResp) {
+      const nodeStream = Readable.fromWeb(thumbResp.body);
+      const contentType = thumbResp.headers.get('content-type') || 'image/jpeg';
+      return pipeStreamWithCleanup(nodeStream, contentType, res, 'private, max-age=300');
+    }
+
+    const drive = getDriveForRefreshToken(item.refresh_token);
+    const stream = await streamDownloadFromDrive(drive, item.drive_file_id);
+    pipeStreamWithCleanup(stream, item.mime_type, res);
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    }
+  }
+});
+
 // Stream raw media preview through backend so private Drive files render smoothly in Gallery
 router.get('/:id/stream', async (req, res) => {
   try {
@@ -171,30 +255,12 @@ router.get('/:id/stream', async (req, res) => {
     const mediaId = parsePositiveIntId(req.params.id);
     if (!mediaId) return res.status(400).json({ error: 'Invalid media ID' });
 
-    const { rows } = await query(
-      `SELECT m.*, a.refresh_token FROM media_items m
-       JOIN accounts a ON m.account_id = a.id
-       WHERE m.id = $1 AND m.user_id = $2 AND a.user_id = $2`,
-      [mediaId, req.user.id]
-    );
-    if (rows.length === 0) return res.status(404).end();
+    const item = await getOwnedMediaItem(mediaId, req.user.id);
+    if (!item) return res.status(404).end();
 
-    const item = rows[0];
     const drive = getDriveForRefreshToken(item.refresh_token);
     const stream = await streamDownloadFromDrive(drive, item.drive_file_id);
-
-    res.setHeader('Content-Type', item.mime_type || 'application/octet-stream');
-    stream.on('error', (streamErr) => {
-      if (!res.headersSent) {
-        res.status(500).json({ error: streamErr.message });
-      } else {
-        res.destroy(streamErr);
-      }
-    });
-    res.on('close', () => {
-      if (!stream.destroyed) stream.destroy();
-    });
-    stream.pipe(res);
+    pipeStreamWithCleanup(stream, item.mime_type, res);
   } catch (err) {
     if (!res.headersSent) {
       res.status(500).json({ error: err.message });

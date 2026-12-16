@@ -10,7 +10,7 @@ export function signUserToken(user) {
 }
 
 /**
- * Verifies JWT from Authorization: Bearer <token>, or from ?token=<jwt> on GET /api/media/:id/stream.
+ * Verifies JWT from Authorization: Bearer <token>, or from ?token=<jwt> on GET /api/media/:id/(stream|thumbnail).
  */
 export function requireAuth(req, res, next) {
   let token = '';
@@ -21,7 +21,7 @@ export function requireAuth(req, res, next) {
   } else if (
     req.method === 'GET' &&
     req.baseUrl === '/api/media' &&
-    /^\/[^/]+\/stream$/.test(req.path) &&
+    /^\/[^/]+\/(stream|thumbnail)$/.test(req.path) &&
     typeof req.query.token === 'string'
   ) {
     token = req.query.token.trim();

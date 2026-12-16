@@ -1,15 +1,18 @@
 import React, { useState } from 'react';
-import { Plus, RefreshCw, CheckCircle2, AlertCircle } from 'lucide-react';
-import { getGoogleAuthUrl } from '../lib/api.js';
+import { Plus, RefreshCw, CheckCircle2, AlertCircle, ScanSearch, Loader2 } from 'lucide-react';
+import { getGoogleAuthUrl, scanDriveMedia } from '../lib/api.js';
 
 export default function StorageHub({
   accounts,
   mode,
   onSetActive,
   onRefreshQuotas,
+  onScanComplete,
 }) {
   const [error, setError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanResult, setScanResult] = useState(null);
 
   const totalUsed = accounts.reduce((sum, a) => sum + Number(a.used_bytes || 0), 0);
   const totalCap = accounts.reduce((sum, a) => sum + Number(a.total_bytes || 16106127360), 0);
@@ -34,6 +37,23 @@ export default function StorageHub({
       setError(err.message || 'Failed to sync quotas');
     } finally {
       setRefreshing(false);
+    }
+  }
+
+  async function handleScanDrive() {
+    setError('');
+    setScanResult(null);
+    setScanning(true);
+    try {
+      const summary = await scanDriveMedia();
+      setScanResult(summary);
+      if (onScanComplete) {
+        await onScanComplete();
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to scan Google Drive media');
+    } finally {
+      setScanning(false);
     }
   }
 
@@ -63,14 +83,26 @@ export default function StorageHub({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={handleRefresh}
-              disabled={refreshing}
-              className="flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:border-zinc-500"
+              disabled={refreshing || scanning}
+              className="flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:border-zinc-500 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               Sync Quotas
+            </button>
+            <button
+              onClick={handleScanDrive}
+              disabled={scanning || refreshing || accounts.length === 0}
+              className="flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2 text-xs font-medium text-zinc-200 hover:border-zinc-500 disabled:opacity-50"
+            >
+              {scanning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ScanSearch className="h-3.5 w-3.5" />
+              )}
+              {scanning ? 'Scanning Drive...' : 'Scan Existing Drive Media'}
             </button>
             <button
               onClick={handleLinkAccount}
@@ -92,6 +124,17 @@ export default function StorageHub({
         <p className="mt-3 text-xs text-zinc-400">
           Sequential Rollover Rule: Uploads go to the active backup target below. Once it hits 14.5 GB, new uploads automatically roll over to the next account with free space.
         </p>
+
+        {scanResult && (
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-300">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>
+              Drive scan complete ({scanResult.totalScanned ?? 0} found):{' '}
+              <strong>{scanResult.newlyIndexed ?? 0}</strong> existing photos/videos indexed •{' '}
+              <strong>{scanResult.duplicatesSkipped ?? 0}</strong> cross-account duplicates skipped.
+            </span>
+          </div>
+        )}
 
         {error && (
           <div className="mt-4 flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-300">

@@ -203,6 +203,7 @@ export default function App() {
             mode={mode}
             onSetActive={handleSetActive}
             onRefreshQuotas={handleRefreshQuotas}
+            onScanComplete={loadAll}
           />
         )}
         {activeTab === 'sync' && (

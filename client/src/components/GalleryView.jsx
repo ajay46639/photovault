@@ -20,6 +20,7 @@ export default function GalleryView({
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
   const authToken = getAuthToken();
+  const tokenQuery = authToken ? `?token=${encodeURIComponent(authToken)}` : '';
 
   const filtered =
     filterAccountId === 0
@@ -107,9 +108,7 @@ export default function GalleryView({
               >
                 {mode === 'live' ? (
                   <img
-                    src={`${API_ORIGIN}/api/media/${item.id}/stream${
-                      authToken ? `?token=${encodeURIComponent(authToken)}` : ''
-                    }`}
+                    src={`${API_ORIGIN}/api/media/${item.id}/thumbnail${tokenQuery}`}
                     alt={item.filename}
                     loading="lazy"
                     className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
@@ -148,7 +147,7 @@ export default function GalleryView({
       {/* Inspector & Cross-Account Move Modal */}
       {selectedItem && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 shadow-2xl">
             <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
               <div className="min-w-0">
                 <h3 className="truncate text-sm font-semibold text-white">{selectedItem.filename}</h3>
@@ -168,6 +167,32 @@ export default function GalleryView({
             </div>
 
             <div className="space-y-5 p-5">
+              {mode === 'live' ? (
+                <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+                  {selectedItem.mime_type?.startsWith('video/') ? (
+                    <video
+                      src={`${API_ORIGIN}/api/media/${selectedItem.id}/stream${tokenQuery}`}
+                      controls
+                      playsInline
+                      className="max-h-72 w-full bg-black object-contain"
+                    />
+                  ) : (
+                    <img
+                      src={`${API_ORIGIN}/api/media/${selectedItem.id}/stream${tokenQuery}`}
+                      alt={selectedItem.filename}
+                      className="max-h-72 w-full object-contain"
+                    />
+                  )}
+                </div>
+              ) : (
+                <div
+                  className="h-48 w-full rounded-xl border border-zinc-800"
+                  style={{
+                    background: `linear-gradient(135deg, ${(selectedItem.gradient || ['#27272a', '#09090b'])[0]}, ${(selectedItem.gradient || ['#27272a', '#09090b'])[1]})`,
+                  }}
+                />
+              )}
+
               <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2.5 text-xs text-zinc-400">
                 <Hash className="h-4 w-4 shrink-0 text-zinc-500" />
                 <span className="truncate font-mono">{selectedItem.sha256_hash}</span>

@@ -10,9 +10,74 @@ import {
   getAuthUrl,
   getDriveForRefreshToken,
   getStorageQuota,
+  listAllDriveMedia,
 } from '../services/googleDrive.js';
 
 const router = express.Router();
+
+function parseTakenAt(createdTime) {
+  if (createdTime) {
+    const parsed = new Date(createdTime);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+  }
+  return new Date().toISOString();
+}
+
+async function scanDriveMediaForUser(userId, onlyAccountId = null) {
+  const { rows: accountRows } = onlyAccountId
+    ? await query('SELECT * FROM accounts WHERE user_id = $1 AND id = $2 ORDER BY id ASC', [userId, onlyAccountId])
+    : await query('SELECT * FROM accounts WHERE user_id = $1 ORDER BY id ASC', [userId]);
+
+  let newlyIndexed = 0;
+  let duplicatesSkipped = 0;
+  let totalScanned = 0;
+
+  for (const ac of accountRows) {
+    const drive = getDriveForRefreshToken(ac.refresh_token);
+    const files = await listAllDriveMedia(drive);
+
+    for (const file of files) {
+      totalScanned += 1;
+      const hash = (file.sha256Checksum || file.md5Checksum || `drive_${file.id}`).slice(0, 64);
+      const filename = (file.name || `drive_file_${file.id}`).slice(0, 512);
+      const mimeType = (file.mimeType || 'application/octet-stream').slice(0, 128);
+      const sizeBytes = Number(file.size || 0);
+      const takenAt = parseTakenAt(file.createdTime);
+
+      const inserted = await query(
+        `INSERT INTO media_items (
+           user_id, sha256_hash, filename, mime_type, size_bytes,
+           account_id, drive_file_id, thumbnail_link, web_content_link, taken_at
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT (user_id, sha256_hash) DO NOTHING
+         RETURNING id`,
+        [
+          userId,
+          hash,
+          filename,
+          mimeType,
+          sizeBytes,
+          ac.id,
+          file.id,
+          file.thumbnailLink || null,
+          file.webContentLink || null,
+          takenAt,
+        ]
+      );
+
+      if (inserted.rows.length > 0) {
+        newlyIndexed += 1;
+      } else {
+        duplicatesSkipped += 1;
+      }
+    }
+  }
+
+  return { newlyIndexed, duplicatesSkipped, totalScanned };
+}
 
 // Demo accounts shown automatically before Neon DB is connected
 const DEMO_ACCOUNTS = [
@@ -102,7 +167,7 @@ router.get('/oauth/callback', async (req, res) => {
     );
     const makeActive = existingCount.rows[0].count === 0;
 
-    await query(
+    const upserted = await query(
       `INSERT INTO accounts (user_id, email, refresh_token, vault_folder_id, used_bytes, total_bytes, is_active_target)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (user_id, email) DO UPDATE SET
@@ -110,9 +175,15 @@ router.get('/oauth/callback', async (req, res) => {
          vault_folder_id = EXCLUDED.vault_folder_id,
          used_bytes = EXCLUDED.used_bytes,
          total_bytes = EXCLUDED.total_bytes,
-         updated_at = NOW()`,
+         updated_at = NOW()
+       RETURNING id`,
       [userId, email, tokens.refresh_token, folderId, quota.usedBytes, quota.totalBytes, makeActive]
     );
+
+    const linkedAccountId = upserted.rows[0]?.id;
+    scanDriveMediaForUser(userId, linkedAccountId).catch((scanErr) => {
+      console.error(`Background Drive scan failed for user ${userId}:`, scanErr.message);
+    });
 
     res.redirect(`${env.clientUrl}?linked=${encodeURIComponent(email)}`);
   } catch (err) {
@@ -171,6 +242,18 @@ router.post('/refresh-quotas', requireAuth, async (req, res) => {
       [req.user.id]
     );
     res.json({ accounts: updated.rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/scan-drive', requireAuth, async (req, res) => {
+  try {
+    if (!isDbConfigured()) {
+      return res.json({ mode: 'demo', newlyIndexed: 0, duplicatesSkipped: 0, totalScanned: 0 });
+    }
+    const summary = await scanDriveMediaForUser(req.user.id);
+    res.json(summary);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

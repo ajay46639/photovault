@@ -17,7 +17,7 @@ export function getAuthUrl(state) {
     prompt: 'consent',
     ...(state ? { state } : {}),
     scope: [
-      'https://www.googleapis.com/auth/drive.file',
+      'https://www.googleapis.com/auth/drive',
       'https://www.googleapis.com/auth/userinfo.email',
       'https://www.googleapis.com/auth/photospicker.mediaitems.readonly',
     ],
@@ -92,4 +92,24 @@ export async function streamDownloadFromDrive(drive, fileId) {
     { responseType: 'stream' }
   );
   return res.data;
+}
+
+export async function listAllDriveMedia(drive) {
+  const files = [];
+  let pageToken;
+  do {
+    const res = await drive.files.list({
+      q: "(mimeType contains 'image/' or mimeType contains 'video/') and trashed = false",
+      pageSize: 1000,
+      spaces: 'drive',
+      pageToken,
+      fields:
+        'nextPageToken, files(id, name, mimeType, size, sha256Checksum, md5Checksum, thumbnailLink, webContentLink, createdTime, imageMediaMetadata(time))',
+    });
+    if (Array.isArray(res.data.files)) {
+      files.push(...res.data.files);
+    }
+    pageToken = res.data.nextPageToken || undefined;
+  } while (pageToken);
+  return files;
 }
