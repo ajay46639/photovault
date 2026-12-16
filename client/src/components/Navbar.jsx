@@ -1,6 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Cloud,
   Image,
   HardDrive,
   ShieldCheck,
@@ -26,6 +25,15 @@ export default function Navbar({
 }) {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    function onKey(e) {
+      if (e.key === 'Escape') setAccountMenuOpen(false);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [accountMenuOpen]);
+
   const totalUsedBytes = vaults.reduce((acc, a) => acc + Number(a.used_bytes || 0), 0);
   const totalCapBytes = vaults.reduce((acc, a) => acc + Number(a.total_bytes || 15 * 1024 ** 3), 0);
   const activeVault = vaults.find((a) => a.is_active_target) || vaults[0];
@@ -43,9 +51,11 @@ export default function Navbar({
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3">
           {/* Brand + Live Pooled Storage */}
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-500/20">
-              <Cloud className="h-5 w-5" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="PhotoVault"
+              className="h-10 w-10 shrink-0 rounded-full object-cover shadow-md shadow-indigo-500/15 ring-1 ring-slate-200 dark:ring-white/15"
+            />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="truncate text-base font-bold tracking-tight text-slate-900 dark:text-white">

@@ -109,6 +109,15 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
     }
   }, [isNative, loadDevicePhotos]);
 
+  useEffect(() => {
+    if (!previewItem) return;
+    function onKey(e) {
+      if (e.key === 'Escape') setPreviewItem(null);
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewItem]);
+
   const cloudIndex = useMemo(() => {
     const hashes = new Set();
     const nameSize = new Set();
@@ -234,18 +243,21 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
       }
     }
 
-    await Promise.all(
-      Array.from({ length: Math.min(BACKUP_CONCURRENCY, queue.length) }, () => worker())
-    );
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(BACKUP_CONCURRENCY, queue.length) }, () => worker())
+      );
 
-    setShaCache(nextShaCache);
-    saveShaCache(nextShaCache);
-    setBackingUp(false);
-    setSelectedIds(new Set());
-    setSelectMode(false);
-    setStatusMessage('Backup finished! Cloud status updated.');
-    if (onBackupComplete) {
-      await onBackupComplete();
+      setShaCache(nextShaCache);
+      saveShaCache(nextShaCache);
+      setStatusMessage('Backup finished! Cloud status updated.');
+      if (onBackupComplete) {
+        await onBackupComplete();
+      }
+    } finally {
+      setBackingUp(false);
+      setSelectedIds(new Set());
+      setSelectMode(false);
     }
   }
 
@@ -543,8 +555,14 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
 
       {/* Local Lightbox Preview */}
       {previewItem && (
-        <div className="animate-fade-in fixed inset-0 z-50 flex flex-col bg-slate-950/95 text-white backdrop-blur-md">
-          <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+        <div
+          className="animate-fade-in fixed inset-0 z-[60] flex flex-col bg-slate-950/95 text-white backdrop-blur-md"
+          onClick={() => setPreviewItem(null)}
+        >
+          <div
+            className="flex items-center justify-between border-b border-white/10 px-4 py-3"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="min-w-0">
               <h4 className="truncate text-sm font-semibold">{previewItem.displayName}</h4>
               <p className="text-xs text-slate-400">
@@ -570,7 +588,10 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
               </button>
             </div>
           </div>
-          <div className="flex flex-1 items-center justify-center p-4">
+          <div
+            className="flex flex-1 items-center justify-center p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
             {previewItem.mediaType === 'video' || previewItem.mimeType?.startsWith('video/') ? (
               <video
                 src={toWebViewSrc(previewItem.uri)}

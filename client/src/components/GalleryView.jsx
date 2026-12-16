@@ -179,7 +179,7 @@ export default function GalleryView({
   // Bulk Select state
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
-  const [bulkProgress, setBulkProgress] = useState(null); // { action: 'Moving'|'Deleting', current, total }
+  const [bulkProgress, setBulkProgress] = useState(null); // { action, current, total, filename, succeeded, failed }
 
   // Lightbox state
   const [selectedItem, setSelectedItem] = useState(null);
@@ -192,6 +192,7 @@ export default function GalleryView({
   const [failedThumbIds, setFailedThumbIds] = useState(() => new Set());
 
   const touchStartRef = useRef(null);
+  const bulkAbortRef = useRef(false);
 
   const authToken = getAuthToken();
   const tokenQuery = authToken ? `?token=${encodeURIComponent(authToken)}` : '';
@@ -302,9 +303,9 @@ export default function GalleryView({
     [displayedItems, selectedIndex]
   );
 
-  // Keyboard navigation in Lightbox & modals
+  // Keyboard navigation for ALL modals and Lightbox
   useEffect(() => {
-    if (!selectedItem) return;
+    if (!selectedItem && !moveModalItems && !deleteConfirmItems && !showInspector) return;
     function onKeyDown(e) {
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
@@ -317,11 +318,10 @@ export default function GalleryView({
         if (deleteConfirmItems) setDeleteConfirmItems(null);
         else if (moveModalItems) setMoveModalItems(null);
         else if (showInspector) setShowInspector(false);
-        else closeLightbox();
-      } else if (e.key === 'ArrowLeft') {
-        goToRelative(-1);
-      } else if (e.key === 'ArrowRight') {
-        goToRelative(1);
+        else if (selectedItem) closeLightbox();
+      } else if (selectedItem && !moveModalItems && !deleteConfirmItems && !showInspector) {
+        if (e.key === 'ArrowLeft') goToRelative(-1);
+        else if (e.key === 'ArrowRight') goToRelative(1);
       }
     }
     window.addEventListener('keydown', onKeyDown);
@@ -445,35 +445,57 @@ export default function GalleryView({
     );
     const skippedCount = itemsToMove.length - eligible.length;
 
+    // Immediately close vault-picker modal before starting async loop
+    setMoveModalItems(null);
+
     if (eligible.length === 0) {
-      setMoveModalItems(null);
       showToast('Selected items are already in that vault or are native Google Docs.');
       return;
     }
 
+    bulkAbortRef.current = false;
     setBusy(true);
-    setBulkProgress({ action: 'Moving', current: 0, total: eligible.length });
     let movedCount = 0;
     let failedCount = 0;
+    let wasCancelled = false;
 
-    for (let i = 0; i < eligible.length; i += 1) {
-      setBulkProgress({ action: 'Moving', current: i + 1, total: eligible.length });
-      try {
-        await onMoveItem(eligible[i].id, targetVaultId, { skipReload: true });
-        movedCount += 1;
-      } catch {
-        failedCount += 1;
+    try {
+      for (let i = 0; i < eligible.length; i += 1) {
+        if (bulkAbortRef.current) {
+          wasCancelled = true;
+          break;
+        }
+        const currentItem = eligible[i];
+        setBulkProgress({
+          action: 'Moving',
+          current: i + 1,
+          total: eligible.length,
+          filename: currentItem.filename,
+          succeeded: movedCount,
+          failed: failedCount,
+        });
+        try {
+          await onMoveItem(currentItem.id, targetVaultId, { skipReload: true });
+          movedCount += 1;
+        } catch {
+          failedCount += 1;
+        }
       }
+      if (selectMode) exitSelectMode();
+      if (onRefreshData) {
+        await onRefreshData().catch(() => {});
+      }
+    } finally {
+      setBulkProgress(null);
+      setBusy(false);
     }
 
-    setBulkProgress(null);
-    setBusy(false);
-    setMoveModalItems(null);
-    if (selectMode) exitSelectMode();
-    if (onRefreshData) await onRefreshData().catch(() => {});
-
     const targetLabel = vaultById.get(Number(targetVaultId))?.label || 'target vault';
-    const parts = [`Moved ${movedCount} to ${targetLabel}`];
+    const parts = [
+      wasCancelled
+        ? `Stopped: moved ${movedCount} of ${eligible.length} to ${targetLabel}`
+        : `Moved ${movedCount} to ${targetLabel}`,
+    ];
     if (skippedCount > 0) parts.push(`${skippedCount} skipped`);
     if (failedCount > 0) parts.push(`${failedCount} failed`);
     showToast(parts.join(' • '));
@@ -481,35 +503,60 @@ export default function GalleryView({
 
   async function executeBatchDelete(itemsToDelete) {
     if (!itemsToDelete?.length) return;
-    setBusy(true);
-    setBulkProgress({ action: 'Deleting', current: 0, total: itemsToDelete.length });
-    let deletedCount = 0;
-    let failedCount = 0;
+    const queue = [...itemsToDelete];
 
-    for (let i = 0; i < itemsToDelete.length; i += 1) {
-      setBulkProgress({ action: 'Deleting', current: i + 1, total: itemsToDelete.length });
-      try {
-        await onDeleteItem(itemsToDelete[i].id, { skipReload: true });
-        deletedCount += 1;
-      } catch {
-        failedCount += 1;
-      }
-    }
-
-    setBulkProgress(null);
-    setBusy(false);
+    // Immediately close confirmation modal before starting async loop
     setDeleteConfirmItems(null);
-    if (selectedItem && itemsToDelete.some((it) => Number(it.id) === Number(selectedItem.id))) {
+    if (selectedItem && queue.some((it) => Number(it.id) === Number(selectedItem.id))) {
       closeLightbox();
     }
-    if (selectMode) exitSelectMode();
-    if (onRefreshData) await onRefreshData().catch(() => {});
 
-    showToast(
-      failedCount > 0
-        ? `Deleted ${deletedCount} • ${failedCount} failed`
-        : `Deleted ${deletedCount} ${deletedCount === 1 ? 'file' : 'files'}`
-    );
+    bulkAbortRef.current = false;
+    setBusy(true);
+    let deletedCount = 0;
+    let failedCount = 0;
+    let wasCancelled = false;
+
+    try {
+      for (let i = 0; i < queue.length; i += 1) {
+        if (bulkAbortRef.current) {
+          wasCancelled = true;
+          break;
+        }
+        const currentItem = queue[i];
+        setBulkProgress({
+          action: 'Deleting',
+          current: i + 1,
+          total: queue.length,
+          filename: currentItem.filename,
+          succeeded: deletedCount,
+          failed: failedCount,
+        });
+        try {
+          await onDeleteItem(currentItem.id, { skipReload: true });
+          deletedCount += 1;
+        } catch {
+          failedCount += 1;
+        }
+      }
+      if (selectMode) exitSelectMode();
+      if (onRefreshData) {
+        await onRefreshData().catch(() => {});
+      }
+    } finally {
+      setBulkProgress(null);
+      setBusy(false);
+    }
+
+    if (wasCancelled) {
+      showToast(`Stopped: deleted ${deletedCount} of ${queue.length} files`);
+    } else {
+      showToast(
+        failedCount > 0
+          ? `Deleted ${deletedCount} • ${failedCount} failed`
+          : `Deleted ${deletedCount} ${deletedCount === 1 ? 'file' : 'files'}`
+      );
+    }
   }
 
   const selectedVault = selectedItem ? vaultById.get(Number(selectedItem.account_id)) : null;
@@ -521,18 +568,52 @@ export default function GalleryView({
     <div className="animate-fade-in space-y-4">
       {/* Feedback Toast */}
       {toastMessage && (
-        <div className="animate-fade-in fixed bottom-24 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-xl md:bottom-8 dark:bg-white dark:text-slate-950">
+        <div className="animate-fade-in fixed bottom-24 left-1/2 z-[70] -translate-x-1/2 whitespace-nowrap rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-xl md:bottom-8 dark:bg-white dark:text-slate-950">
           {toastMessage}
         </div>
       )}
 
-      {/* Live Bulk Progress Banner */}
+      {/* Unobstructed Floating Bulk Progress Banner (above all overlays) */}
       {bulkProgress && (
-        <div className="fixed left-1/2 top-20 z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-indigo-400/40 bg-slate-900/95 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur-md">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
-          <span>
-            {bulkProgress.action} {bulkProgress.current} of {bulkProgress.total}...
-          </span>
+        <div className="animate-modal-pop fixed left-1/2 top-4 z-[70] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-2xl border border-indigo-400/40 bg-slate-900/95 p-3.5 text-white shadow-2xl backdrop-blur-xl">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-400" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold">
+                  {bulkProgress.action} {bulkProgress.current} of {bulkProgress.total} files...
+                </p>
+                <p className="truncate text-[11px] text-slate-300">{bulkProgress.filename}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                bulkAbortRef.current = true;
+              }}
+              className="shrink-0 rounded-xl border border-rose-400/40 bg-rose-500/20 px-3 py-1.5 text-[11px] font-semibold text-rose-200 transition hover:bg-rose-500/35 active:scale-95"
+            >
+              Cancel
+            </button>
+          </div>
+          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-emerald-400 transition-all duration-300"
+              style={{
+                width: `${
+                  bulkProgress.total > 0
+                    ? Math.round((bulkProgress.current / bulkProgress.total) * 100)
+                    : 0
+                }%`,
+              }}
+            />
+          </div>
+          <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400">
+            <span className="text-emerald-300">Succeeded: {bulkProgress.succeeded}</span>
+            {bulkProgress.failed > 0 && (
+              <span className="text-rose-300">Failed: {bulkProgress.failed}</span>
+            )}
+          </div>
         </div>
       )}
 
@@ -916,8 +997,8 @@ export default function GalleryView({
       {/* Quick Vault Picker Modal (Single 3-Dot Move OR Bulk Move) */}
       {moveModalItems && (
         <div
-          className="animate-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/65 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          onClick={() => !busy && setMoveModalItems(null)}
+          className="animate-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/65 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => setMoveModalItems(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -936,8 +1017,8 @@ export default function GalleryView({
               </div>
               <button
                 type="button"
-                disabled={busy}
                 onClick={() => setMoveModalItems(null)}
+                aria-label="Close move modal"
                 className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
               >
                 <X className="h-4 w-4" />
@@ -953,7 +1034,7 @@ export default function GalleryView({
                   <button
                     key={vault.id}
                     type="button"
-                    disabled={busy || isSameSingle}
+                    disabled={isSameSingle}
                     onClick={() => executeBatchMove(moveModalItems, vault.id)}
                     className={`flex min-h-[46px] items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs transition active:scale-95 ${
                       isSameSingle
@@ -979,37 +1060,46 @@ export default function GalleryView({
       {/* Delete Confirmation Modal (Single 3-Dot Delete OR Bulk Delete) */}
       {deleteConfirmItems && (
         <div
-          className="animate-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/65 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          onClick={() => !busy && setDeleteConfirmItems(null)}
+          className="animate-fade-in fixed inset-0 z-[60] flex items-end justify-center bg-black/65 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => setDeleteConfirmItems(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className="animate-sheet-up sm:animate-modal-pop w-full max-w-sm rounded-t-3xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl sm:rounded-3xl dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
           >
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400">
-                <Trash2 className="h-5 w-5" />
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400">
+                  <Trash2 className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Delete{' '}
+                    {deleteConfirmItems.length === 1
+                      ? 'file'
+                      : `${deleteConfirmItems.length} items`}{' '}
+                    permanently?
+                  </h4>
+                  <p className="mt-1 break-words text-xs text-slate-500 dark:text-slate-400">
+                    {deleteConfirmItems.length === 1
+                      ? `"${deleteConfirmItems[0].filename}" will be permanently deleted from Google Drive and your vault index.`
+                      : `All ${deleteConfirmItems.length} selected files will be permanently deleted from Google Drive and your vault index.`}
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <h4 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Delete{' '}
-                  {deleteConfirmItems.length === 1
-                    ? 'file'
-                    : `${deleteConfirmItems.length} items`}{' '}
-                  permanently?
-                </h4>
-                <p className="mt-1 break-words text-xs text-slate-500 dark:text-slate-400">
-                  {deleteConfirmItems.length === 1
-                    ? `"${deleteConfirmItems[0].filename}" will be permanently deleted from Google Drive and your vault index.`
-                    : `All ${deleteConfirmItems.length} selected files will be permanently deleted from Google Drive and your vault index.`}
-                </p>
-              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmItems(null)}
+                aria-label="Close delete modal"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
 
             <div className="mt-5 flex gap-2">
               <button
                 type="button"
-                disabled={busy}
                 onClick={() => setDeleteConfirmItems(null)}
                 className="min-h-[44px] flex-1 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 active:scale-95 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
               >
@@ -1017,11 +1107,9 @@ export default function GalleryView({
               </button>
               <button
                 type="button"
-                disabled={busy}
                 onClick={() => executeBatchDelete(deleteConfirmItems)}
-                className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-600 text-xs font-semibold text-white transition hover:bg-rose-500 active:scale-95 disabled:opacity-50"
+                className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-600 text-xs font-semibold text-white transition hover:bg-rose-500 active:scale-95"
               >
-                {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Delete Permanently
               </button>
             </div>
@@ -1288,7 +1376,7 @@ export default function GalleryView({
           {/* Responsive Inspector / Rename / Move Sheet */}
           {showInspector && (
             <div
-              className="animate-fade-in fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+              className="animate-fade-in fixed inset-0 z-[55] flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
               onClick={() => setShowInspector(false)}
             >
               <div
