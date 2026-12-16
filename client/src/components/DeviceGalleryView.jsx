@@ -264,7 +264,7 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
   // Desktop / Web browser fallback prompt
   if (!isNative) {
     return (
-      <div className="animate-fade-in mx-auto max-w-2xl rounded-3xl border border-slate-200/90 bg-white p-8 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
+      <div className="animate-fade-in mx-auto max-w-xl rounded-3xl border border-slate-200/90 bg-white p-8 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900/80">
         <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-lg shadow-indigo-500/25">
           <Smartphone className="h-8 w-8" />
         </div>
@@ -272,29 +272,24 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
           <Sparkles className="h-3.5 w-3.5" /> Android App Feature
         </div>
         <h2 className="mt-3 text-xl font-bold text-slate-900 dark:text-white">
-          On-Device Local Gallery & Auto-Dedup Backup
+          On-Device Local Gallery &amp; Auto-Dedup Backup
         </h2>
-        <p className="mx-auto mt-2 max-w-lg text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-          Install the PhotoVault Android APK to browse your phone&apos;s camera roll directly inside PhotoVault, see which photos aren&apos;t backed up yet, and back up thousands of photos with one tap directly to your pooled Google Drive vaults.
+        <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+          Download and install the PhotoVault Android APK to browse your phone&apos;s camera roll directly inside PhotoVault, filter unbacked-up photos, and back up thousands of items with one tap directly to your pooled Google Drive vaults.
         </p>
 
-        <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-left text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-          <p className="font-semibold text-slate-800 dark:text-slate-200">
-            How to build or open the Android APK:
+        <div className="mt-6 flex flex-col items-center gap-2.5">
+          <a
+            href="/PhotoVault-v1.0.0.apk"
+            download="PhotoVault-v1.0.0.apk"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-500/25 transition hover:from-indigo-500 hover:to-violet-500 active:scale-95"
+          >
+            <Download className="h-4 w-4" />
+            <span>Download Android APK (v1.0.0)</span>
+          </a>
+          <p className="text-[11px] text-slate-400 dark:text-slate-500">
+            Android 8.0+ • Grant Photos &amp; Videos permission after opening
           </p>
-          <ol className="mt-2 list-inside list-decimal space-y-1">
-            <li>
-              In <code className="rounded bg-slate-200 px-1.5 py-0.5 dark:bg-slate-800">client/</code>, run{' '}
-              <code className="rounded bg-slate-200 px-1.5 py-0.5 dark:bg-slate-800">npx cap open android</code>.
-            </li>
-            <li>Build &amp; install the APK on your Android phone via Android Studio.</li>
-            <li>The app connects live to Vercel while unlocking MediaStore &amp; Native Share.</li>
-          </ol>
-        </div>
-
-        <div className="mt-6 inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-500/20">
-          <Download className="h-4 w-4" />
-          <span>Ready in client/android</span>
         </div>
       </div>
     );

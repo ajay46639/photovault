@@ -16,6 +16,7 @@ client/android/app/build/
 client/android/build/
 client/android/.gradle/
 *.apk
+!client/public/PhotoVault-v1.0.0.apk
 
 # Logs & OS
 *.log
