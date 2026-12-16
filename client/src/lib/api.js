@@ -163,6 +163,18 @@ export async function deleteMediaItem(mediaId) {
   return requestJson(`/media/${mediaId}`, { method: 'DELETE' }, 'Delete failed');
 }
 
+export async function renameMediaItem(mediaId, filename) {
+  return requestJson(
+    `/media/${mediaId}/rename`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename }),
+    },
+    'Rename failed'
+  );
+}
+
 export async function fetchSyncStats() {
   return requestJson('/sync/stats', {}, 'Failed to fetch sync stats');
 }

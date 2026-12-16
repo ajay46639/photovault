@@ -187,10 +187,10 @@ export default function SmartSyncView({ accounts, stats, onUploadComplete }) {
         <h3 className="mt-3 text-sm font-semibold text-white">
           {uploading
             ? 'Hashing with SHA-256 & Syncing to Google Drive...'
-            : 'Select Local Photos or Videos to Sync & Deduplicate'}
+            : 'Select Any Local Files to Sync & Deduplicate'}
         </h3>
         <p className="mt-1 max-w-md text-xs text-zinc-400">
-          For thousands of Takeout photos at once, run{' '}
+          Supports photos, videos, PDFs, ZIPs, APKs, documents, and any other file type. For bulk Takeout folders, run{' '}
           <code className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-200">
             node scripts/bulk-takeout-upload.mjs &quot;D:\Takeout\Google Photos&quot;
           </code>{' '}
@@ -199,7 +199,6 @@ export default function SmartSyncView({ accounts, stats, onUploadComplete }) {
         <input
           type="file"
           multiple
-          accept="image/*,video/*"
           disabled={uploading}
           onChange={handleFileSelect}
           className="hidden"

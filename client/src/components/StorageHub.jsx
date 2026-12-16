@@ -130,7 +130,7 @@ export default function StorageHub({
             <CheckCircle2 className="h-4 w-4 shrink-0" />
             <span>
               Drive scan complete ({scanResult.totalScanned ?? 0} found):{' '}
-              <strong>{scanResult.newlyIndexed ?? 0}</strong> existing photos/videos indexed •{' '}
+              <strong>{scanResult.newlyIndexed ?? 0}</strong> existing files indexed •{' '}
               <strong>{scanResult.duplicatesSkipped ?? 0}</strong> cross-account duplicates skipped.
             </span>
           </div>

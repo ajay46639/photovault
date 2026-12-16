@@ -10,7 +10,7 @@ import {
   getAuthUrl,
   getDriveForRefreshToken,
   getStorageQuota,
-  listAllDriveMedia,
+  listAllDriveFiles,
 } from '../services/googleDrive.js';
 
 const router = express.Router();
@@ -36,7 +36,7 @@ async function scanDriveMediaForUser(userId, onlyAccountId = null) {
 
   for (const ac of accountRows) {
     const drive = getDriveForRefreshToken(ac.refresh_token);
-    const files = await listAllDriveMedia(drive);
+    const files = await listAllDriveFiles(drive);
 
     for (const file of files) {
       totalScanned += 1;
@@ -44,7 +44,8 @@ async function scanDriveMediaForUser(userId, onlyAccountId = null) {
       const filename = (file.name || `drive_file_${file.id}`).slice(0, 512);
       const mimeType = (file.mimeType || 'application/octet-stream').slice(0, 128);
       const sizeBytes = Number(file.size || 0);
-      const takenAt = parseTakenAt(file.createdTime);
+      const webContentLink = file.webContentLink || file.webViewLink || null;
+      const takenAt = parseTakenAt(file.modifiedTime || file.createdTime);
 
       const inserted = await query(
         `INSERT INTO media_items (
@@ -63,7 +64,7 @@ async function scanDriveMediaForUser(userId, onlyAccountId = null) {
           ac.id,
           file.id,
           file.thumbnailLink || null,
-          file.webContentLink || null,
+          webContentLink,
           takenAt,
         ]
       );

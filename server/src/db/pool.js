@@ -10,6 +10,13 @@ export const pool = isDbConfigured()
     })
   : null;
 
+if (pool) {
+  // Prevent Neon idle connection drops from crashing the Node process
+  pool.on('error', (err) => {
+    console.error('Unexpected PostgreSQL pool error:', err.message);
+  });
+}
+
 export async function query(text, params) {
   if (!pool) {
     throw new Error('DATABASE_URL is not configured in server/.env yet.');

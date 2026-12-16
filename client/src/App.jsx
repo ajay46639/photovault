@@ -16,6 +16,7 @@ import {
   getAuthToken,
   moveMediaItem,
   refreshAccountQuotas,
+  renameMediaItem,
   setActiveAccount,
   setAuthToken,
   setUnauthorizedHandler,
@@ -149,6 +150,27 @@ export default function App() {
     if (mode === 'live') await loadAll();
   }
 
+  async function handleRenameItem(mediaId, filename) {
+    const res = await renameMediaItem(mediaId, filename);
+    if (res.mode === 'demo') {
+      let updatedItem = null;
+      setMedia((prev) =>
+        prev.map((m) => {
+          if (Number(m.id) === Number(mediaId)) {
+            updatedItem = { ...m, filename };
+            return updatedItem;
+          }
+          return m;
+        })
+      );
+      return updatedItem;
+    }
+    setMedia((prev) =>
+      prev.map((m) => (Number(m.id) === Number(mediaId) ? res.item : m))
+    );
+    return res.item;
+  }
+
   if (authChecking) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-300">
@@ -195,6 +217,7 @@ export default function App() {
             mode={mode}
             onMoveItem={handleMoveItem}
             onDeleteItem={handleDeleteItem}
+            onRenameItem={handleRenameItem}
           />
         )}
         {activeTab === 'storage' && (

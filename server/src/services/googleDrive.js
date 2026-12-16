@@ -94,17 +94,17 @@ export async function streamDownloadFromDrive(drive, fileId) {
   return res.data;
 }
 
-export async function listAllDriveMedia(drive) {
+export async function listAllDriveFiles(drive) {
   const files = [];
   let pageToken;
   do {
     const res = await drive.files.list({
-      q: "(mimeType contains 'image/' or mimeType contains 'video/') and trashed = false",
+      q: "trashed = false and mimeType != 'application/vnd.google-apps.folder'",
       pageSize: 1000,
       spaces: 'drive',
       pageToken,
       fields:
-        'nextPageToken, files(id, name, mimeType, size, sha256Checksum, md5Checksum, thumbnailLink, webContentLink, createdTime, imageMediaMetadata(time))',
+        'nextPageToken, files(id, name, mimeType, size, sha256Checksum, md5Checksum, thumbnailLink, webViewLink, webContentLink, createdTime, modifiedTime)',
     });
     if (Array.isArray(res.data.files)) {
       files.push(...res.data.files);
@@ -112,4 +112,13 @@ export async function listAllDriveMedia(drive) {
     pageToken = res.data.nextPageToken || undefined;
   } while (pageToken);
   return files;
+}
+
+export async function renameFileInDrive(drive, fileId, newName) {
+  const res = await drive.files.update({
+    fileId,
+    requestBody: { name: newName },
+    fields: 'id, name',
+  });
+  return res.data;
 }

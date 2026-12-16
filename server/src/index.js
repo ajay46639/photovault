@@ -51,6 +51,10 @@ app.use((err, req, res, next) => {
   res.status(status).json({ error: err.message || 'Internal server error' });
 });
 
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
+
 if (isDbConfigured()) {
   ensureSchema().catch((err) => {
     console.error('Failed to ensure database schema on startup:', err.message);

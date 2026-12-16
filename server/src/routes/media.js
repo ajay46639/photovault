@@ -12,6 +12,7 @@ import {
   getAccessTokenForRefreshToken,
   getDriveForRefreshToken,
   getStorageQuota,
+  renameFileInDrive,
   streamDownloadFromDrive,
   uploadFileToDrive,
 } from '../services/googleDrive.js';
@@ -118,13 +119,15 @@ router.post('/upload', upload.array('files', 50), async (req, res) => {
           targetAc = fallback;
         }
 
-        // 3. Upload to Google Drive /PhotoVault folder
+        // 3. Upload to Google Drive /PhotoVault folder (supports any file type)
+        const mimeType = (file.mimetype || 'application/octet-stream').slice(0, 128);
+        const filename = (file.originalname || 'untitled').slice(0, 512);
         const drive = getDriveForRefreshToken(targetAc.refresh_token);
         const folderId = targetAc.vault_folder_id || (await ensureVaultFolder(drive));
         const driveFile = await uploadFileToDrive(drive, {
           filePath: file.path,
-          filename: file.originalname,
-          mimeType: file.mimetype,
+          filename,
+          mimeType,
           folderId,
         });
 
@@ -135,8 +138,8 @@ router.post('/upload', upload.array('files', 50), async (req, res) => {
           [
             req.user.id,
             sha256,
-            file.originalname,
-            file.mimetype,
+            filename,
+            mimeType,
             file.size,
             targetAc.id,
             driveFile.id,
@@ -268,6 +271,70 @@ router.get('/:id/stream', async (req, res) => {
   }
 });
 
+// Download file as attachment from Google Drive (supports ?token=<jwt>)
+router.get('/:id/download', async (req, res) => {
+  try {
+    if (!isDbConfigured()) return res.status(404).end();
+    const mediaId = parsePositiveIntId(req.params.id);
+    if (!mediaId) return res.status(400).json({ error: 'Invalid file ID' });
+
+    const item = await getOwnedMediaItem(mediaId, req.user.id);
+    if (!item) return res.status(404).json({ error: 'File not found' });
+
+    if (item.mime_type?.startsWith('application/vnd.google-apps.')) {
+      return res.status(400).json({
+        error: 'Native Google Workspace files (Docs, Sheets, Slides) cannot be downloaded as raw binary bytes. Use Open in Drive instead.',
+      });
+    }
+
+    const safeName = (item.filename || 'download').replace(/["\r\n\\]/g, '_');
+    const encodedName = encodeURIComponent(item.filename || 'download');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${safeName}"; filename*=UTF-8''${encodedName}`
+    );
+
+    const drive = getDriveForRefreshToken(item.refresh_token);
+    const stream = await streamDownloadFromDrive(drive, item.drive_file_id);
+    pipeStreamWithCleanup(stream, item.mime_type, res);
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    }
+  }
+});
+
+// Rename file in Google Drive and PostgreSQL
+router.patch('/:id/rename', async (req, res) => {
+  try {
+    const mediaId = parsePositiveIntId(req.params.id);
+    const rawName = req.body?.filename ?? req.body?.name;
+    const newName = typeof rawName === 'string' ? rawName.trim() : '';
+    if (!mediaId) return res.status(400).json({ error: 'Invalid file ID' });
+    if (!newName || newName.length > 512) {
+      return res.status(400).json({ error: 'A valid filename (1-512 characters) is required' });
+    }
+
+    if (!isDbConfigured()) {
+      return res.json({ mode: 'demo', id: mediaId, filename: newName });
+    }
+
+    const item = await getOwnedMediaItem(mediaId, req.user.id);
+    if (!item) return res.status(404).json({ error: 'File not found' });
+
+    const drive = getDriveForRefreshToken(item.refresh_token);
+    await renameFileInDrive(drive, item.drive_file_id, newName);
+
+    const updated = await query(
+      'UPDATE media_items SET filename = $1 WHERE id = $2 AND user_id = $3 RETURNING *',
+      [newName, item.id, req.user.id]
+    );
+    res.json({ item: updated.rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Move media item from Source Account -> Target Account
 router.post('/:id/move', async (req, res) => {
   try {
@@ -289,6 +356,12 @@ router.post('/:id/move', async (req, res) => {
     if (rows.length === 0) return res.status(404).json({ error: 'Media item not found' });
     const item = rows[0];
 
+    if (item.mime_type?.startsWith('application/vnd.google-apps.')) {
+      return res.status(400).json({
+        error: 'Native Google Workspace files (Docs, Sheets, Slides) cannot be moved between Drive accounts as raw binary bytes.',
+      });
+    }
+
     if (Number(item.account_id) === targetAccountId) {
       return res.json({ item });
     }
@@ -305,6 +378,9 @@ router.post('/:id/move', async (req, res) => {
     const targetFolderId = targetAc.vault_folder_id || (await ensureVaultFolder(targetDrive));
 
     const downloadStream = await streamDownloadFromDrive(sourceDrive, item.drive_file_id);
+    downloadStream.on('error', (streamErr) => {
+      console.error('Drive move source stream error:', streamErr.message);
+    });
     const uploaded = await targetDrive.files.create({
       requestBody: {
         name: item.filename,
