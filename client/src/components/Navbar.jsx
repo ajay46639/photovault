@@ -11,6 +11,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { formatStorageBytes } from '../lib/vaults.js';
+import { useBackHandler } from '../lib/backNavigation.js';
 
 export default function Navbar({
   activeTab,
@@ -24,6 +25,7 @@ export default function Navbar({
   onToggleTheme,
 }) {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  useBackHandler(accountMenuOpen, 45, () => setAccountMenuOpen(false));
 
   useEffect(() => {
     if (!accountMenuOpen) return;

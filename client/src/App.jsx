@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import Navbar from './components/Navbar.jsx';
 import PinGateScreen from './components/PinGateScreen.jsx';
@@ -31,6 +31,7 @@ import {
 import { applyTheme, getInitialTheme } from './lib/theme.js';
 import { buildVaultMap } from './lib/vaults.js';
 import { getNameSizeKey } from './lib/mediaUtils.js';
+import { useBackHandler, useBackNavigationRoot } from './lib/backNavigation.js';
 
 const LOCAL_INDEX_STORAGE_KEY = 'pv_local_namesize_keys';
 const DOWNLOADED_IDS_STORAGE_KEY = 'pv_downloaded_cloud_ids';
@@ -74,6 +75,25 @@ export default function App() {
   );
   const [downloadedCloudIds, setDownloadedCloudIds] = useState(() =>
     loadStoredSet(DOWNLOADED_IDS_STORAGE_KEY)
+  );
+  const [exitToast, setExitToast] = useState('');
+  const exitToastTimerRef = useRef(null);
+
+  const showExitToast = useCallback((msg) => {
+    if (exitToastTimerRef.current) clearTimeout(exitToastTimerRef.current);
+    setExitToast(msg);
+    exitToastTimerRef.current = setTimeout(() => setExitToast(''), 2000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (exitToastTimerRef.current) clearTimeout(exitToastTimerRef.current);
+    };
+  }, []);
+
+  useBackNavigationRoot({ onShowExitToast: showExitToast });
+  useBackHandler(Boolean(token && user) && activeTab !== 'gallery', 10, () =>
+    setActiveTab('gallery')
   );
 
   const handleLocalItemsLoaded = useCallback((localItems) => {
@@ -452,6 +472,12 @@ export default function App() {
       </main>
 
       <Footer className="border-t border-slate-200/70 py-5 pb-24 md:pb-6 dark:border-slate-800/70" />
+
+      {exitToast && (
+        <div className="animate-fade-in fixed bottom-24 left-1/2 z-[90] -translate-x-1/2 whitespace-nowrap rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-xl md:bottom-8 dark:bg-white dark:text-slate-950">
+          {exitToast}
+        </div>
+      )}
     </div>
   );
 }
