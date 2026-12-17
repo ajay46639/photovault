@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import { env, isDbConfigured } from '../config/env.js';
 import { pool, query } from '../db/pool.js';
 import { ensureSchema } from '../db/migrate.js';
+import { sendResetOtpEmail } from '../utils/mailer.js';
 import {
   isPinTokenValid,
   requireAuth,
@@ -16,6 +17,10 @@ const router = express.Router();
 
 function normalizeEmail(raw) {
   return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+}
+
+function hashOtp(otp) {
+  return crypto.createHash('sha256').update(String(otp)).digest('hex');
 }
 
 function safePinEquals(inputPin, expectedPin) {
@@ -154,6 +159,91 @@ router.get('/me', requireAuth, async (req, res) => {
       return res.status(401).json({ error: 'User account no longer exists.' });
     }
     return res.json({ user: rows[0] });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/forgot-password', async (req, res) => {
+  try {
+    if (!isDbConfigured()) {
+      return res.status(400).json({ error: 'DATABASE_URL is not configured.' });
+    }
+    await ensureSchema();
+
+    const email = normalizeEmail(req.body?.email);
+    if (!email || !email.includes('@')) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+
+    const genericMsg = 'If an account exists, a reset code has been sent.';
+    const { rows } = await query('SELECT id, email FROM users WHERE email = $1', [email]);
+    if (rows.length === 0) {
+      return res.json({ ok: true, message: genericMsg });
+    }
+
+    const user = rows[0];
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    const otpHash = hashOtp(otp);
+
+    await query(
+      "UPDATE users SET reset_otp_hash = $1, reset_otp_expires_at = NOW() + INTERVAL '15 minutes' WHERE id = $2",
+      [otpHash, user.id]
+    );
+
+    await sendResetOtpEmail(user.email, otp);
+    return res.json({ ok: true, message: genericMsg });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/reset-password', async (req, res) => {
+  try {
+    if (!isDbConfigured()) {
+      return res.status(400).json({ error: 'DATABASE_URL is not configured.' });
+    }
+    await ensureSchema();
+
+    const email = normalizeEmail(req.body?.email);
+    const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!email || !otp) {
+      return res.status(400).json({ error: 'Email and 6-digit reset code are required.' });
+    }
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    }
+
+    const { rows } = await query(
+      'SELECT id, reset_otp_hash FROM users WHERE email = $1 AND reset_otp_hash IS NOT NULL AND reset_otp_expires_at > NOW()',
+      [email]
+    );
+    if (rows.length === 0) {
+      return res.status(400).json({ error: 'Invalid or expired reset code.' });
+    }
+
+    const submittedHash = hashOtp(otp);
+    const storedHash = String(rows[0].reset_otp_hash || '');
+    const match =
+      submittedHash.length === storedHash.length &&
+      crypto.timingSafeEqual(Buffer.from(submittedHash), Buffer.from(storedHash));
+
+    if (!match) {
+      return res.status(400).json({ error: 'Invalid or expired reset code.' });
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    await query(
+      'UPDATE users SET password_hash = $1, reset_otp_hash = NULL, reset_otp_expires_at = NULL WHERE id = $2',
+      [passwordHash, rows[0].id]
+    );
+
+    return res.json({
+      ok: true,
+      message: 'Password reset successful. You can now log in.',
+    });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

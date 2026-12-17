@@ -155,6 +155,32 @@ export async function fetchCurrentUser() {
   return requestJson('/auth/me', {}, 'Failed to verify session');
 }
 
+export async function requestPasswordReset(email) {
+  return requestJson(
+    '/auth/forgot-password',
+    {
+      method: 'POST',
+      skipAuth: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    },
+    'Failed to send reset code'
+  );
+}
+
+export async function confirmPasswordReset({ email, otp, newPassword }) {
+  return requestJson(
+    '/auth/reset-password',
+    {
+      method: 'POST',
+      skipAuth: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, otp, newPassword }),
+    },
+    'Failed to reset password'
+  );
+}
+
 export async function fetchHealth() {
   return requestJson('/health', { skipAuth: true }, 'Failed to fetch health');
 }

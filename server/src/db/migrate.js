@@ -16,6 +16,8 @@ export async function ensureSchema() {
         id SERIAL PRIMARY KEY,
         email VARCHAR(255) UNIQUE NOT NULL,
         password_hash TEXT NOT NULL,
+        reset_otp_hash TEXT,
+        reset_otp_expires_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ DEFAULT NOW()
       );
     `);
@@ -52,6 +54,8 @@ export async function ensureSchema() {
       );
     `);
 
+    await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_otp_hash TEXT;');
+    await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS reset_otp_expires_at TIMESTAMPTZ;');
     await query('ALTER TABLE accounts ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;');
     await query('ALTER TABLE media_items ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;');
 
