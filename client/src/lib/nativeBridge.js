@@ -106,39 +106,77 @@ function blobToBase64(blob) {
 }
 
 /**
+ * Resolves a local MediaStore item to a shareable file:// URI (caching if needed).
+ */
+async function resolveLocalShareUri(localItem, index = 0) {
+  if (localItem?.uri && String(localItem.uri).startsWith('file://')) {
+    return localItem.uri;
+  }
+  const file = await localMediaToFile(localItem);
+  const base64 = await blobToBase64(file);
+  const safeName = (localItem.displayName || 'share_file').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const cachePath = `share_${Date.now()}_${index}_${safeName}`;
+  await Filesystem.writeFile({
+    path: cachePath,
+    data: base64,
+    directory: Directory.Cache,
+  });
+  const { uri } = await Filesystem.getUri({
+    path: cachePath,
+    directory: Directory.Cache,
+  });
+  return uri;
+}
+
+/**
  * Shares an on-device file using the native Android Share sheet.
  */
 export async function shareLocalMedia(localItem) {
+  return shareLocalMediaBatch([localItem]);
+}
+
+/**
+ * Shares one or more on-device files using the native Android Share sheet.
+ */
+export async function shareLocalMediaBatch(localItems) {
+  const list = (localItems || []).filter(Boolean);
+  if (list.length === 0) return { shared: false, method: 'empty' };
   if (!Capacitor.isNativePlatform()) {
     throw new Error('Native device sharing is only available in the Android app.');
   }
+  const title = list.length === 1 ? list[0].displayName : `${list.length} items from PhotoVault`;
   try {
     await Share.share({
-      title: localItem.displayName,
-      files: [localItem.uri],
+      title,
+      files: list.map((item) => item.uri),
     });
     return { shared: true, method: 'native' };
-  } catch (err) {
-    // If Android requires a file:// URI instead of content://, copy into Directory.Cache first
-    const file = await localMediaToFile(localItem);
-    const base64 = await blobToBase64(file);
-    const safeName = (localItem.displayName || 'share_file').replace(/[^a-zA-Z0-9._-]/g, '_');
-    const cachePath = `share_${Date.now()}_${safeName}`;
-    await Filesystem.writeFile({
-      path: cachePath,
-      data: base64,
-      directory: Directory.Cache,
-    });
-    const { uri } = await Filesystem.getUri({
-      path: cachePath,
-      directory: Directory.Cache,
-    });
+  } catch {
+    const uris = [];
+    for (let i = 0; i < list.length; i += 1) {
+      uris.push(await resolveLocalShareUri(list[i], i));
+    }
     await Share.share({
-      title: localItem.displayName,
-      files: [uri],
+      title,
+      files: uris,
     });
     return { shared: true, method: 'native-cached' };
   }
+}
+
+async function cacheRemoteFileUri(filename, downloadUrl, index = 0) {
+  const safeName = (filename || 'photovault_file').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const cachePath = `pv_${Date.now()}_${index}_${safeName}`;
+  await Filesystem.downloadFile({
+    url: downloadUrl,
+    path: cachePath,
+    directory: Directory.Cache,
+  });
+  const { uri } = await Filesystem.getUri({
+    path: cachePath,
+    directory: Directory.Cache,
+  });
+  return { uri, cachePath, safeName };
 }
 
 /**
@@ -147,30 +185,51 @@ export async function shareLocalMedia(localItem) {
  * - On Web: uses navigator.share or copies the download URL to clipboard.
  */
 export async function shareCloudFile({ filename, downloadUrl }) {
+  return shareCloudFilesBatch([{ filename, downloadUrl }]);
+}
+
+/**
+ * Shares one or more cloud files via native Share sheet (Android) or Web Share / clipboard.
+ */
+export async function shareCloudFilesBatch(items) {
+  const list = (items || []).filter((item) => item?.downloadUrl);
+  if (list.length === 0) {
+    throw new Error('No shareable link available.');
+  }
+
   if (Capacitor.isNativePlatform()) {
-    const safeName = (filename || 'photovault_file').replace(/[^a-zA-Z0-9._-]/g, '_');
-    const cachePath = `share_${Date.now()}_${safeName}`;
-    await Filesystem.downloadFile({
-      url: downloadUrl,
-      path: cachePath,
-      directory: Directory.Cache,
-    });
-    const { uri } = await Filesystem.getUri({
-      path: cachePath,
-      directory: Directory.Cache,
-    });
+    const uris = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const { uri } = await cacheRemoteFileUri(list[i].filename, list[i].downloadUrl, i);
+      uris.push(uri);
+    }
     await Share.share({
-      title: filename,
-      files: [uri],
+      title: list.length === 1 ? list[0].filename : `${list.length} files from PhotoVault`,
+      files: uris,
     });
     return { shared: true, method: 'native' };
   }
 
-  if (typeof navigator !== 'undefined' && navigator.share) {
+  if (list.length === 1 && typeof navigator !== 'undefined' && navigator.share) {
     try {
       await navigator.share({
-        title: filename,
-        url: downloadUrl,
+        title: list[0].filename,
+        url: list[0].downloadUrl,
+      });
+      return { shared: true, method: 'web-share' };
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        return { shared: false, method: 'cancelled' };
+      }
+    }
+  }
+
+  const text = list.map((item) => `${item.filename}: ${item.downloadUrl}`).join('\n');
+  if (list.length > 1 && typeof navigator !== 'undefined' && navigator.share) {
+    try {
+      await navigator.share({
+        title: `${list.length} files from PhotoVault`,
+        text,
       });
       return { shared: true, method: 'web-share' };
     } catch (err) {
@@ -181,10 +240,57 @@ export async function shareCloudFile({ filename, downloadUrl }) {
   }
 
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(downloadUrl);
+    await navigator.clipboard.writeText(list.length === 1 ? list[0].downloadUrl : text);
     return { shared: true, method: 'copied' };
   }
 
   throw new Error('Sharing is not supported in this browser.');
+}
+
+/**
+ * Downloads a cloud file to device storage (MediaStore PhotoVault album on Android, browser download on Web).
+ */
+export async function downloadCloudFile({ filename, downloadUrl, mimeType = '' }) {
+  if (!downloadUrl) {
+    throw new Error('No download URL available for this file.');
+  }
+
+  if (Capacitor.isNativePlatform()) {
+    const mime = String(mimeType || '').toLowerCase();
+    const isImage = mime.startsWith('image/');
+    const isVideo = mime.startsWith('video/');
+
+    if (isImage || isVideo) {
+      const { uri } = await cacheRemoteFileUri(filename, downloadUrl);
+      const saveRes = await CapacitorMediaStore.saveMedia({
+        data: uri,
+        fileName: filename || `PhotoVault_${Date.now()}`,
+        mediaType: isVideo ? 'video' : 'image',
+        albumName: 'PhotoVault',
+      });
+      if (saveRes && saveRes.success === false) {
+        throw new Error(saveRes.error || 'Failed to save media to device');
+      }
+      return { saved: true, method: 'mediastore', uri: saveRes?.uri };
+    }
+
+    const safeName = (filename || `PhotoVault_${Date.now()}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    await Filesystem.downloadFile({
+      url: downloadUrl,
+      path: `PhotoVault/${safeName}`,
+      directory: Directory.Documents,
+      recursive: true,
+    });
+    return { saved: true, method: 'documents' };
+  }
+
+  const link = document.createElement('a');
+  link.href = downloadUrl;
+  link.download = filename || 'download';
+  link.rel = 'noopener noreferrer';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  return { saved: true, method: 'browser' };
 }
 

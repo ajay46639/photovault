@@ -30,6 +30,27 @@ import {
 } from './lib/api.js';
 import { applyTheme, getInitialTheme } from './lib/theme.js';
 import { buildVaultMap } from './lib/vaults.js';
+import { getNameSizeKey } from './lib/mediaUtils.js';
+
+const LOCAL_INDEX_STORAGE_KEY = 'pv_local_namesize_keys';
+const DOWNLOADED_IDS_STORAGE_KEY = 'pv_downloaded_cloud_ids';
+
+function loadStoredSet(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    return new Set(raw ? JSON.parse(raw) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveStoredSet(key, set) {
+  try {
+    localStorage.setItem(key, JSON.stringify(Array.from(set).slice(-1000)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export default function App() {
   const [theme, setTheme] = useState(() => getInitialTheme());
@@ -48,6 +69,38 @@ export default function App() {
   const [stats, setStats] = useState(null);
   const [loadingData, setLoadingData] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [localNameSizeKeys, setLocalNameSizeKeys] = useState(() =>
+    loadStoredSet(LOCAL_INDEX_STORAGE_KEY)
+  );
+  const [downloadedCloudIds, setDownloadedCloudIds] = useState(() =>
+    loadStoredSet(DOWNLOADED_IDS_STORAGE_KEY)
+  );
+
+  const handleLocalItemsLoaded = useCallback((localItems) => {
+    const next = new Set(
+      (localItems || []).map((it) => getNameSizeKey(it.displayName, it.size))
+    );
+    setLocalNameSizeKeys(next);
+    saveStoredSet(LOCAL_INDEX_STORAGE_KEY, next);
+  }, []);
+
+  const handleMarkDownloaded = useCallback((cloudItem) => {
+    if (!cloudItem?.id) return;
+    setDownloadedCloudIds((prev) => {
+      const next = new Set(prev);
+      next.add(Number(cloudItem.id));
+      saveStoredSet(DOWNLOADED_IDS_STORAGE_KEY, next);
+      return next;
+    });
+    if (cloudItem.filename) {
+      setLocalNameSizeKeys((prev) => {
+        const next = new Set(prev);
+        next.add(getNameSizeKey(cloudItem.filename, cloudItem.size_bytes));
+        saveStoredSet(LOCAL_INDEX_STORAGE_KEY, next);
+        return next;
+      });
+    }
+  }, []);
 
   useEffect(() => {
     applyTheme(theme);
@@ -356,6 +409,9 @@ export default function App() {
             vaultById={vaultById}
             mode={mode}
             loading={loadingData}
+            localNameSizeKeys={localNameSizeKeys}
+            downloadedCloudIds={downloadedCloudIds}
+            onMarkDownloaded={handleMarkDownloaded}
             onMoveItem={handleMoveItem}
             onDeleteItem={handleDeleteItem}
             onRenameItem={handleRenameItem}
@@ -369,6 +425,7 @@ export default function App() {
             cloudMedia={media}
             vaults={vaults}
             onBackupComplete={loadAll}
+            onLocalItemsLoaded={handleLocalItemsLoaded}
           />
         )}
 

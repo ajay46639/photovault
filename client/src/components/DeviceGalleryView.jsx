@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Calendar,
   Check,
-  CheckCircle2,
+  CheckSquare,
   CloudUpload,
   Download,
-  Film,
   Loader2,
+  Play,
   RefreshCw,
   Share2,
   Smartphone,
@@ -18,9 +19,18 @@ import {
   isNativePlatform,
   localMediaToFile,
   shareLocalMedia,
+  shareLocalMediaBatch,
   toWebViewSrc,
 } from '../lib/nativeBridge.js';
 import { uploadFileDirectToDrive } from '../lib/directUpload.js';
+import {
+  formatDuration,
+  getItemTimestampMs,
+  getNameSizeKey,
+  groupItemsByDate,
+  useLongPress,
+} from '../lib/mediaUtils.js';
+import MediaViewerModal from './MediaViewerModal.jsx';
 
 const LOCAL_SHA_CACHE_KEY = 'pv_local_sha_cache';
 const BACKUP_CONCURRENCY = 2;
@@ -48,15 +58,12 @@ function getCacheKey(item) {
   )}`;
 }
 
-function formatBytes(bytes) {
-  const num = Number(bytes || 0);
-  if (num < 1024) return `${num} B`;
-  if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
-  if (num < 1024 ** 3) return `${(num / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(num / 1024 ** 3).toFixed(2)} GB`;
-}
-
-export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete }) {
+export default function DeviceGalleryView({
+  cloudMedia,
+  vaults,
+  onBackupComplete,
+  onLocalItemsLoaded,
+}) {
   const isNative = isNativePlatform();
 
   const [items, setItems] = useState([]);
@@ -66,10 +73,12 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
   const [statusMessage, setStatusMessage] = useState('');
 
   const [filter, setFilter] = useState('all'); // 'all' | 'unbacked' | 'backed'
+  const [dateFilter, setDateFilter] = useState('all');
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [shaCache, setShaCache] = useState(() => loadShaCache());
-  const [previewItem, setPreviewItem] = useState(null);
+  const [viewerIndex, setViewerIndex] = useState(-1);
+  const [sharingBatch, setSharingBatch] = useState(false);
 
   // Backup progress state
   const [backingUp, setBackingUp] = useState(false);
@@ -79,6 +88,7 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
     uploaded: 0,
     duplicates: 0,
     failed: 0,
+    skippedBacked: 0,
     currentFile: '',
   });
   const cancelledRef = useRef(false);
@@ -94,14 +104,16 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
         setPermissionDenied(true);
         setItems([]);
       } else {
-        setItems(res.items || []);
+        const fetched = res.items || [];
+        setItems(fetched);
+        onLocalItemsLoaded?.(fetched);
       }
     } catch (err) {
       setError(err.message || 'Failed to load on-device photos and videos.');
     } finally {
       setLoading(false);
     }
-  }, [isNative]);
+  }, [isNative, onLocalItemsLoaded]);
 
   useEffect(() => {
     if (isNative) {
@@ -109,29 +121,20 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
     }
   }, [isNative, loadDevicePhotos]);
 
-  useEffect(() => {
-    if (!previewItem) return;
-    function onKey(e) {
-      if (e.key === 'Escape') setPreviewItem(null);
-    }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [previewItem]);
-
   const cloudIndex = useMemo(() => {
     const hashes = new Set();
     const nameSize = new Set();
     for (const m of cloudMedia || []) {
       if (m.sha256_hash) hashes.add(String(m.sha256_hash).toLowerCase());
-      nameSize.add(`${(m.filename || '').toLowerCase()}::${Number(m.size_bytes || 0)}`);
+      nameSize.add(getNameSizeKey(m.filename, m.size_bytes));
     }
     return { hashes, nameSize };
   }, [cloudMedia]);
 
   const enrichedItems = useMemo(() => {
-    return items.map((item) => {
+    const list = items.map((item) => {
       const cachedSha = shaCache[getCacheKey(item)];
-      const nameSizeKey = `${(item.displayName || '').toLowerCase()}::${Number(item.size || 0)}`;
+      const nameSizeKey = getNameSizeKey(item.displayName, item.size);
       const isBackedUp =
         (cachedSha && cloudIndex.hashes.has(cachedSha)) || cloudIndex.nameSize.has(nameSizeKey);
       return {
@@ -139,6 +142,7 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
         isBackedUp,
       };
     });
+    return list.sort((a, b) => getItemTimestampMs(b) - getItemTimestampMs(a));
   }, [items, shaCache, cloudIndex]);
 
   const counts = useMemo(() => {
@@ -153,20 +157,87 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
     };
   }, [enrichedItems]);
 
-  const displayed = useMemo(() => {
+  const statusFiltered = useMemo(() => {
     if (filter === 'backed') return enrichedItems.filter((i) => i.isBackedUp);
     if (filter === 'unbacked') return enrichedItems.filter((i) => !i.isBackedUp);
     return enrichedItems;
   }, [enrichedItems, filter]);
 
-  function toggleSelection(itemId) {
+  const allDateSections = useMemo(() => groupItemsByDate(statusFiltered), [statusFiltered]);
+
+  // Reset dateFilter if the active section no longer has items after filtering
+  useEffect(() => {
+    if (dateFilter !== 'all' && !allDateSections.some((s) => s.key === dateFilter)) {
+      setDateFilter('all');
+    }
+  }, [allDateSections, dateFilter]);
+
+  const visibleSections = useMemo(() => {
+    if (dateFilter === 'all') return allDateSections;
+    return allDateSections.filter((s) => s.key === dateFilter);
+  }, [allDateSections, dateFilter]);
+
+  const displayed = useMemo(
+    () => visibleSections.flatMap((section) => section.items),
+    [visibleSections]
+  );
+
+  // Clamp viewer index if displayed items shrink
+  useEffect(() => {
+    if (viewerIndex >= displayed.length) {
+      setViewerIndex(displayed.length > 0 ? displayed.length - 1 : -1);
+    }
+  }, [displayed.length, viewerIndex]);
+
+  const selectedItems = useMemo(
+    () => enrichedItems.filter((i) => selectedIds.has(i.id)),
+    [enrichedItems, selectedIds]
+  );
+
+  const unbackedSelectedItems = useMemo(
+    () => selectedItems.filter((i) => !i.isBackedUp),
+    [selectedItems]
+  );
+
+  const toggleSelection = useCallback((itemId) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(itemId)) next.delete(itemId);
       else next.add(itemId);
       return next;
     });
-  }
+  }, []);
+
+  const toggleSectionSelection = useCallback((sectionItems) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      const allSelected = sectionItems.every((it) => next.has(it.id));
+      for (const it of sectionItems) {
+        if (allSelected) next.delete(it.id);
+        else next.add(it.id);
+      }
+      return next;
+    });
+  }, []);
+
+  const exitSelectMode = useCallback(() => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  }, []);
+
+  const handleLongPressItem = useCallback((itemId) => {
+    setSelectMode(true);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.add(itemId);
+      return next;
+    });
+  }, []);
+
+  const { createHandlers: createLongPressHandlers, consumeLongPress } = useLongPress(
+    handleLongPressItem,
+    420
+  );
 
   function handleSelectAllUnbacked() {
     setSelectMode(true);
@@ -174,8 +245,7 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
     setSelectedIds(new Set(unbackedIds));
   }
 
-  async function handleShare(e, item) {
-    e?.stopPropagation();
+  async function handleShareSingle(item) {
     setError('');
     try {
       await shareLocalMedia(item);
@@ -184,12 +254,24 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
     }
   }
 
-  async function handleBackupSelected() {
+  async function handleShareSelected() {
+    if (selectedItems.length === 0 || sharingBatch) return;
+    setError('');
+    setSharingBatch(true);
+    try {
+      await shareLocalMediaBatch(selectedItems);
+    } catch (err) {
+      setError(err.message || 'Failed to share selected items');
+    } finally {
+      setSharingBatch(false);
+    }
+  }
+
+  async function backupQueueItems(queue, skippedBacked = 0) {
     if (vaults.length === 0) {
       setError('Link at least one Google Drive vault in Storage Hub first.');
       return;
     }
-    const queue = enrichedItems.filter((i) => selectedIds.has(i.id));
     if (queue.length === 0) return;
 
     cancelledRef.current = false;
@@ -202,6 +284,7 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
       uploaded: 0,
       duplicates: 0,
       failed: 0,
+      skippedBacked,
       currentFile: queue[0]?.displayName || '',
     });
 
@@ -250,16 +333,49 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
 
       setShaCache(nextShaCache);
       saveShaCache(nextShaCache);
-      setStatusMessage('Backup finished! Cloud status updated.');
+      const skipNote =
+        skippedBacked > 0 ? ` (${skippedBacked} already backed up skipped)` : '';
+      setStatusMessage(`Backup finished! Cloud status updated.${skipNote}`);
       if (onBackupComplete) {
         await onBackupComplete();
       }
     } finally {
       setBackingUp(false);
-      setSelectedIds(new Set());
-      setSelectMode(false);
     }
   }
+
+  async function handleBackupSelected() {
+    if (selectedItems.length === 0) return;
+    if (unbackedSelectedItems.length === 0) {
+      setStatusMessage('All selected items are already backed up in the cloud.');
+      return;
+    }
+    const skippedBacked = selectedItems.length - unbackedSelectedItems.length;
+    await backupQueueItems(unbackedSelectedItems, skippedBacked);
+    exitSelectMode();
+  }
+
+  async function handleBackupSingleItem(localItem) {
+    if (!localItem || localItem.isBackedUp) return;
+    await backupQueueItems([localItem], 0);
+  }
+
+  const getViewerDescriptor = useCallback((item) => {
+    const isVideo = item.mediaType === 'video' || item.mimeType?.startsWith('video/');
+    return {
+      key: `local-${item.id}`,
+      kind: isVideo ? 'video' : 'image',
+      src: toWebViewSrc(item.uri),
+      filename: item.displayName || `media_${item.id}`,
+      sizeBytes: item.size,
+      mimeType: item.mimeType,
+      timestampMs: getItemTimestampMs(item),
+      subtitle: item.isBackedUp ? 'Backed Up' : 'On Device Only',
+      isSavedOnDevice: true,
+      canDownload: true,
+      isBackedUp: Boolean(item.isBackedUp),
+    };
+  }, []);
 
   // Desktop / Web browser fallback prompt
   if (!isNative) {
@@ -296,10 +412,10 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
   }
 
   return (
-    <div className="animate-fade-in space-y-4">
-      {/* Top Controls & Filter Pills */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-sm sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-900/80">
-        <div className="no-scrollbar -mx-1 flex items-center gap-1.5 overflow-x-auto px-1">
+    <div className="animate-fade-in space-y-3">
+      {/* Top Controls & Wrapping Filter Pills */}
+      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/90 bg-white p-3 shadow-sm lg:flex-row lg:items-center lg:justify-between dark:border-slate-800 dark:bg-slate-900/80">
+        <div className="flex flex-wrap items-center gap-1.5">
           {[
             { id: 'all', label: `All (${counts.all})`, dot: 'bg-indigo-500' },
             { id: 'unbacked', label: `Not Backed Up (${counts.unbacked})`, dot: 'bg-amber-500' },
@@ -309,11 +425,12 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
             return (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => setFilter(tab.id)}
-                className={`flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
+                className={`flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
                   active
-                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
-                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
+                    ? 'bg-slate-900 text-white shadow-sm dark:bg-white dark:text-slate-950'
+                    : 'bg-slate-100/70 text-slate-600 hover:bg-slate-100 dark:bg-slate-800/70 dark:text-slate-300 dark:hover:bg-slate-800'
                 }`}
               >
                 <span className={`h-2 w-2 rounded-full ${tab.dot}`} />
@@ -324,40 +441,57 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {allDateSections.length > 0 && (
+            <div className="relative flex items-center">
+              <Calendar className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
+              <select
+                aria-label="Filter by date"
+                value={dateFilter}
+                onChange={(e) => setDateFilter(e.target.value)}
+                className="min-h-[38px] rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              >
+                <option value="all">All Dates ({statusFiltered.length})</option>
+                {allDateSections.map((sec) => (
+                  <option key={sec.key} value={sec.key}>
+                    {sec.label} ({sec.items.length})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={loadDevicePhotos}
             disabled={loading || backingUp}
-            className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 active:scale-95 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+            className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 active:scale-95 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
+            <span>Refresh</span>
           </button>
 
           <button
             type="button"
             onClick={handleSelectAllUnbacked}
             disabled={counts.unbacked === 0 || backingUp}
-            className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-amber-50 px-3 text-xs font-semibold text-amber-700 ring-1 ring-amber-200 active:scale-95 disabled:opacity-50 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-500/30"
+            className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-50 px-3 text-xs font-semibold text-amber-700 ring-1 ring-amber-200 active:scale-95 disabled:opacity-50 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-500/30"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            Select All Not Backed Up
+            <span>Select Unbacked</span>
           </button>
 
           <button
             type="button"
-            onClick={() => {
-              setSelectMode((s) => !s);
-              if (selectMode) setSelectedIds(new Set());
-            }}
-            disabled={backingUp}
-            className={`flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold active:scale-95 ${
+            onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+            disabled={backingUp || (displayed.length === 0 && !selectMode)}
+            className={`flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold active:scale-95 disabled:opacity-50 ${
               selectMode
                 ? 'border-indigo-600 bg-indigo-600 text-white'
                 : 'border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
             }`}
           >
-            {selectMode ? 'Cancel Select' : 'Select'}
+            <CheckSquare className="h-3.5 w-3.5" />
+            <span>{selectMode ? 'Cancel' : 'Select'}</span>
           </button>
         </div>
       </div>
@@ -397,6 +531,11 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
             <span className="text-amber-700 dark:text-amber-300">
               Duplicates Skipped: {backupProgress.duplicates}
             </span>
+            {backupProgress.skippedBacked > 0 && (
+              <span className="text-slate-600 dark:text-slate-300">
+                Already Backed Up: {backupProgress.skippedBacked}
+              </span>
+            )}
             <span className="text-rose-700 dark:text-rose-300">
               Failed: {backupProgress.failed}
             </span>
@@ -404,10 +543,24 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
         </div>
       )}
 
+      {!backingUp && backupProgress.total === 0 && statusMessage && (
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+          <span>{statusMessage}</span>
+          <button type="button" onClick={() => setStatusMessage('')} aria-label="Dismiss status">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {error && (
-        <div className="flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
-          <AlertCircle className="h-4 w-4 shrink-0" />
-          <span>{error}</span>
+        <div className="flex items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button type="button" onClick={() => setError('')} aria-label="Dismiss error">
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
@@ -425,9 +578,9 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
           </button>
         </div>
       ) : loading ? (
-        <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-5">
-          {Array.from({ length: 12 }).map((_, idx) => (
-            <div key={idx} className="pv-skeleton aspect-square rounded-2xl" />
+        <div className="grid grid-cols-3 gap-1 sm:grid-cols-4 sm:gap-1.5 md:grid-cols-5 lg:grid-cols-6">
+          {Array.from({ length: 18 }).map((_, idx) => (
+            <div key={idx} className="pv-skeleton aspect-square rounded-lg sm:rounded-xl" />
           ))}
         </div>
       ) : displayed.length === 0 ? (
@@ -437,175 +590,210 @@ export default function DeviceGalleryView({ cloudMedia, vaults, onBackupComplete
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 sm:gap-3 md:grid-cols-5">
-          {displayed.map((item) => {
-            const isSelected = selectedIds.has(item.id);
-            const isVideo = item.mediaType === 'video' || item.mimeType?.startsWith('video/');
+        <div className="space-y-4">
+          {visibleSections.map((section) => {
+            const allSectionSelected =
+              section.items.length > 0 && section.items.every((it) => selectedIds.has(it.id));
 
             return (
-              <div
-                key={item.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => {
-                  if (selectMode) toggleSelection(item.id);
-                  else setPreviewItem(item);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    if (selectMode) toggleSelection(item.id);
-                    else setPreviewItem(item);
-                  }
-                }}
-                className={`group relative aspect-square cursor-pointer overflow-hidden rounded-2xl border bg-slate-100 transition active:scale-[0.98] dark:bg-slate-900 ${
-                  isSelected
-                    ? 'border-indigo-500 ring-2 ring-indigo-500'
-                    : 'border-slate-200 dark:border-slate-800'
-                }`}
-              >
-                <img
-                  src={toWebViewSrc(item.uri)}
-                  alt={item.displayName}
-                  loading="lazy"
-                  className="h-full w-full object-cover"
-                />
-
-                {/* Top-Left: Select Checkbox or Native Share */}
-                {selectMode ? (
-                  <span
-                    className={`absolute left-2 top-2 flex h-7 w-7 items-center justify-center rounded-full border shadow-sm ${
-                      isSelected
-                        ? 'border-indigo-600 bg-indigo-600 text-white'
-                        : 'border-white/80 bg-black/45 text-transparent'
-                    }`}
-                  >
-                    <Check className="h-4 w-4" />
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={(e) => handleShare(e, item)}
-                    aria-label={`Share ${item.displayName}`}
-                    className="absolute left-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-xl bg-slate-950/65 text-white backdrop-blur-md active:scale-95"
-                  >
-                    <Share2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-
-                {/* Top-Right: Backed Up Green Cloud Check vs Orange Unbacked Dot */}
-                {item.isBackedUp ? (
-                  <span
-                    title="Backed up in cloud"
-                    className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-emerald-600/90 text-white shadow-sm backdrop-blur-sm"
-                  >
-                    <CheckCircle2 className="h-4 w-4" />
-                  </span>
-                ) : (
-                  <span
-                    title="Not backed up yet"
-                    className="absolute right-2 top-2 h-3.5 w-3.5 rounded-full border-2 border-white bg-amber-500 shadow-sm"
-                  />
-                )}
-
-                {isVideo && (
-                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                    <div className="rounded-full bg-black/55 p-2 backdrop-blur-sm">
-                      <Film className="h-4 w-4 text-white" />
-                    </div>
+              <section key={section.key} className="space-y-1.5">
+                {/* Sticky Date Section Header */}
+                <div className="sticky top-[65px] z-20 -mx-1 flex items-center justify-between gap-2 bg-slate-50/92 px-1 py-2 backdrop-blur-md dark:bg-slate-950/92">
+                  <div className="flex items-baseline gap-2">
+                    <h3 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                      {section.label}
+                    </h3>
+                    <span className="text-xs font-medium text-slate-400 dark:text-slate-500">
+                      {section.items.length}
+                    </span>
                   </div>
-                )}
 
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-2">
-                  <p className="truncate text-[11px] font-medium text-white">{item.displayName}</p>
-                  <p className="text-[10px] text-slate-300">{formatBytes(item.size)}</p>
+                  {selectMode && (
+                    <button
+                      type="button"
+                      onClick={() => toggleSectionSelection(section.items)}
+                      className="rounded-lg px-2.5 py-1 text-xs font-semibold text-indigo-600 transition hover:bg-indigo-50 active:scale-95 dark:text-indigo-400 dark:hover:bg-indigo-500/15"
+                    >
+                      {allSectionSelected ? 'Deselect' : 'Select All'}
+                    </button>
+                  )}
                 </div>
-              </div>
+
+                {/* Tight Edge-to-Edge Thumbnail Grid */}
+                <div className="grid grid-cols-3 gap-1 sm:grid-cols-4 sm:gap-1.5 md:grid-cols-5 lg:grid-cols-6">
+                  {section.items.map((item) => {
+                    const isSelected = selectedIds.has(item.id);
+                    const isVideo =
+                      item.mediaType === 'video' || item.mimeType?.startsWith('video/');
+                    const durationLabel = isVideo ? formatDuration(item.duration) : '';
+                    const lpHandlers = createLongPressHandlers(item.id);
+
+                    return (
+                      <div
+                        key={item.id}
+                        role="button"
+                        tabIndex={0}
+                        {...lpHandlers}
+                        onClick={() => {
+                          if (consumeLongPress()) return;
+                          if (selectMode) {
+                            toggleSelection(item.id);
+                          } else {
+                            const idx = displayed.findIndex((d) => d.id === item.id);
+                            setViewerIndex(idx >= 0 ? idx : 0);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            if (selectMode) toggleSelection(item.id);
+                            else {
+                              const idx = displayed.findIndex((d) => d.id === item.id);
+                              setViewerIndex(idx >= 0 ? idx : 0);
+                            }
+                          }
+                        }}
+                        className={`group relative aspect-square cursor-pointer select-none overflow-hidden rounded-lg bg-slate-200 transition active:scale-[0.98] sm:rounded-xl dark:bg-slate-900 ${
+                          isSelected ? 'ring-2 ring-indigo-500 ring-offset-1 dark:ring-offset-slate-950' : ''
+                        }`}
+                      >
+                        <img
+                          src={toWebViewSrc(item.uri)}
+                          alt={item.displayName}
+                          loading="lazy"
+                          draggable={false}
+                          className={`h-full w-full object-cover transition duration-200 ${
+                            isSelected ? 'scale-95 rounded-md' : 'group-hover:scale-[1.02]'
+                          }`}
+                        />
+
+                        {/* Top-Left: Multi-Select Checkbox Only (No Share button) */}
+                        {selectMode && (
+                          <span
+                            className={`absolute left-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full border shadow-sm transition ${
+                              isSelected
+                                ? 'border-indigo-600 bg-indigo-600 text-white'
+                                : 'border-white/85 bg-black/40 text-transparent backdrop-blur-sm'
+                            }`}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </span>
+                        )}
+
+                        {/* Bottom-Left: Subtle Video Play & Duration Badge */}
+                        {isVideo && (
+                          <span className="pointer-events-none absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm">
+                            <Play className="h-2.5 w-2.5 fill-current" />
+                            {durationLabel && <span>{durationLabel}</span>}
+                          </span>
+                        )}
+
+                        {/* Bottom-Right: Minimal Unobtrusive Backup Indicator */}
+                        {item.isBackedUp ? (
+                          <span
+                            title="Backed up in cloud"
+                            className="pointer-events-none absolute bottom-1.5 right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600/90 text-white shadow-sm backdrop-blur-sm"
+                          >
+                            <Check className="h-3 w-3 stroke-[2.5]" />
+                          </span>
+                        ) : (
+                          <span
+                            title="Not backed up yet"
+                            className="pointer-events-none absolute bottom-2 right-2 h-2.5 w-2.5 rounded-full border border-white/90 bg-amber-400 shadow-sm"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
             );
           })}
         </div>
       )}
 
-      {/* Sticky Bottom Backup Bar */}
-      {selectedIds.size > 0 && (
-        <div className="fixed inset-x-4 bottom-20 z-30 mx-auto flex max-w-md items-center justify-between gap-3 rounded-2xl border border-indigo-500/40 bg-slate-900/95 p-3 text-white shadow-2xl backdrop-blur-xl md:bottom-6">
-          <span className="text-xs font-semibold">
-            {selectedIds.size} {selectedIds.size === 1 ? 'item' : 'items'} selected
-          </span>
-          <button
-            type="button"
-            disabled={backingUp}
-            onClick={handleBackupSelected}
-            className="flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 text-xs font-semibold text-white shadow-md active:scale-95 disabled:opacity-50"
-          >
-            {backingUp ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <CloudUpload className="h-4 w-4" />
-            )}
-            Backup Selected ({selectedIds.size})
-          </button>
+      {/* Floating Multi-Select Action Bar */}
+      {selectMode && selectedIds.size > 0 && (
+        <div className="animate-sheet-up fixed inset-x-3 bottom-20 z-40 mx-auto flex max-w-lg items-center justify-between gap-2 rounded-2xl border border-indigo-500/30 bg-slate-900/95 px-3.5 py-2.5 text-white shadow-2xl backdrop-blur-xl md:bottom-6">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={backingUp || sharingBatch}
+              onClick={exitSelectMode}
+              aria-label="Clear selection"
+              className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-white transition hover:bg-white/20 active:scale-95 disabled:opacity-50"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <span className="text-xs font-semibold">
+              {selectedIds.size} selected
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={backingUp || sharingBatch}
+              onClick={handleShareSelected}
+              className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white transition hover:bg-white/20 active:scale-95 disabled:opacity-50"
+            >
+              {sharingBatch ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Share2 className="h-3.5 w-3.5" />
+              )}
+              <span>Share</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={backingUp || sharingBatch || unbackedSelectedItems.length === 0}
+              title={
+                unbackedSelectedItems.length === 0
+                  ? 'All selected items are already backed up'
+                  : `Back up ${unbackedSelectedItems.length} item(s)`
+              }
+              onClick={handleBackupSelected}
+              className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-3.5 text-xs font-semibold text-white shadow-md transition hover:from-indigo-500 hover:to-violet-500 active:scale-95 disabled:opacity-45"
+            >
+              {backingUp ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CloudUpload className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {unbackedSelectedItems.length === 0
+                  ? 'Backed Up'
+                  : `Backup (${unbackedSelectedItems.length})`}
+              </span>
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Local Lightbox Preview */}
-      {previewItem && (
-        <div
-          className="animate-fade-in fixed inset-0 z-[60] flex flex-col bg-slate-950/95 text-white backdrop-blur-md"
-          onClick={() => setPreviewItem(null)}
-        >
-          <div
-            className="flex items-center justify-between border-b border-white/10 px-4 py-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="min-w-0">
-              <h4 className="truncate text-sm font-semibold">{previewItem.displayName}</h4>
-              <p className="text-xs text-slate-400">
-                {formatBytes(previewItem.size)} •{' '}
-                {previewItem.isBackedUp ? 'Backed Up in Cloud' : 'On Device Only'}
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={(e) => handleShare(e, previewItem)}
-                className="flex h-11 items-center gap-1.5 rounded-xl bg-white/10 px-3.5 text-xs font-semibold text-white active:scale-95"
-              >
-                <Share2 className="h-4 w-4" />
-                Share
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreviewItem(null)}
-                className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/10 text-white active:scale-95"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+      {/* Enhanced Full-Screen Viewer */}
+      <MediaViewerModal
+        items={displayed}
+        currentIndex={viewerIndex}
+        onChangeIndex={setViewerIndex}
+        onClose={() => setViewerIndex(-1)}
+        getMediaDescriptor={getViewerDescriptor}
+        onShare={handleShareSingle}
+        onDownload={() => {}}
+        onBackup={handleBackupSingleItem}
+        renderDetailsExtra={(item) => (
+          <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Cloud Backup Status
+            </p>
+            <p className="mt-1 font-semibold text-slate-800 dark:text-slate-200">
+              {item.isBackedUp
+                ? 'Backed up in your PhotoVault cloud storage'
+                : 'On device only (not backed up yet)'}
+            </p>
           </div>
-          <div
-            className="flex flex-1 items-center justify-center p-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {previewItem.mediaType === 'video' || previewItem.mimeType?.startsWith('video/') ? (
-              <video
-                src={toWebViewSrc(previewItem.uri)}
-                controls
-                autoPlay
-                playsInline
-                className="max-h-[80vh] max-w-full rounded-2xl bg-black"
-              />
-            ) : (
-              <img
-                src={toWebViewSrc(previewItem.uri)}
-                alt={previewItem.displayName}
-                className="max-h-[80vh] max-w-full rounded-xl object-contain"
-              />
-            )}
-          </div>
-        </div>
-      )}
+        )}
+      />
     </div>
   );
 }
-
