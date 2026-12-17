@@ -19,6 +19,7 @@ import {
   Play,
   Search,
   Share2,
+  SlidersHorizontal,
   Smartphone,
   Trash2,
   X,
@@ -209,8 +210,9 @@ export default function GalleryView({
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState('newest');
 
-  // Card 3-dot popover & quick modals
+  // Card 3-dot popover, filter menu & quick modals
   const [openMenuId, setOpenMenuId] = useState(null);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [moveModalItems, setMoveModalItems] = useState(null);
   const [deleteConfirmItems, setDeleteConfirmItems] = useState(null);
 
@@ -265,9 +267,26 @@ export default function GalleryView({
     };
   }, [openMenuId]);
 
+  useEffect(() => {
+    if (!filterMenuOpen) return;
+    function handleClose() {
+      setFilterMenuOpen(false);
+    }
+    function handleKey(e) {
+      if (e.key === 'Escape') setFilterMenuOpen(false);
+    }
+    document.addEventListener('click', handleClose);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('click', handleClose);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [filterMenuOpen]);
+
   useBackHandler(Boolean(deleteConfirmItems), 60, () => setDeleteConfirmItems(null));
   useBackHandler(Boolean(moveModalItems), 60, () => setMoveModalItems(null));
   useBackHandler(Boolean(openMenuId), 45, () => setOpenMenuId(null));
+  useBackHandler(filterMenuOpen, 45, () => setFilterMenuOpen(false));
   useBackHandler(selectMode, 20, () => {
     setSelectMode(false);
     setSelectedIds(new Set());
@@ -852,73 +871,45 @@ export default function GalleryView({
         </div>
       )}
 
-      {/* Wrapping Vault Filter Pills */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => setFilterAccountId(0)}
-          className={`min-h-[36px] rounded-full border px-3.5 py-1 text-xs font-semibold transition active:scale-95 ${
-            filterAccountId === 0
-              ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm shadow-indigo-500/25 dark:border-indigo-500 dark:bg-indigo-500'
-              : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-700'
-          }`}
-        >
-          All Vaults ({media.length})
-        </button>
+      {/* Compact Mobile-First Toolbar (Row 1: Vault + Type Dropdowns; Row 2: Search + Filter + Select) */}
+      <div className="space-y-2 rounded-2xl border border-slate-200/90 bg-white p-2.5 shadow-sm sm:p-3 dark:border-slate-800 dark:bg-slate-900/80">
+        {/* Row 1: Vault & Type Dropdowns */}
+        <div className="grid grid-cols-2 gap-2">
+          <select
+            aria-label="Filter by vault"
+            value={filterAccountId}
+            onChange={(e) => setFilterAccountId(Number(e.target.value))}
+            className="min-h-[38px] w-full min-w-0 truncate rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 outline-none transition focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
+          >
+            <option value={0}>All Vaults ({media.length})</option>
+            {vaults.map((vault) => {
+              const count = media.filter((m) => Number(m.account_id) === Number(vault.id)).length;
+              return (
+                <option key={vault.id} value={vault.id}>
+                  {vault.label} ({count})
+                </option>
+              );
+            })}
+          </select>
 
-        {vaults.map((vault) => {
-          const count = media.filter((m) => Number(m.account_id) === Number(vault.id)).length;
-          const active = Number(filterAccountId) === Number(vault.id);
-          return (
-            <button
-              key={vault.id}
-              type="button"
-              onClick={() => setFilterAccountId(vault.id)}
-              className={`flex min-h-[36px] items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition active:scale-95 ${
-                active
-                  ? vault.color.pillActive
-                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-700'
-              }`}
-            >
-              <span className={`h-2 w-2 rounded-full ${active ? 'bg-white' : vault.color.dot}`} />
-              <span>{vault.label}</span>
-              <span className={active ? 'text-white/80' : 'text-slate-400 dark:text-slate-500'}>
-                ({count})
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Category Filter Tabs + Date Filter, Search, Sort & Select Toolbar */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/90 bg-white p-3 shadow-sm xl:flex-row xl:items-center xl:justify-between dark:border-slate-800 dark:bg-slate-900/80">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {CATEGORY_TABS.map((tab) => {
-            const active = categoryFilter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setCategoryFilter(tab.id)}
-                className={`flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition active:scale-95 ${
-                  active
-                    ? 'bg-slate-900 text-white shadow-sm dark:bg-white dark:text-slate-950'
-                    : 'bg-slate-100/70 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:bg-slate-800/70 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100'
-                }`}
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${tab.dot}`} />
-                <span>{tab.label}</span>
-                <span className={active ? 'opacity-75' : 'text-slate-400 dark:text-slate-500'}>
-                  ({categoryCounts[tab.id]})
-                </span>
-              </button>
-            );
-          })}
+          <select
+            aria-label="Filter by file type"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="min-h-[38px] w-full min-w-0 truncate rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 outline-none transition focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
+          >
+            {CATEGORY_TABS.map((tab) => (
+              <option key={tab.id} value={tab.id}>
+                {tab.id === 'all' ? 'All Types' : tab.label} ({categoryCounts[tab.id]})
+              </option>
+            ))}
+          </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[135px] flex-1 sm:w-44 sm:flex-none">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+        {/* Row 2: Search, Date/Sort Filter Popover, and Select */}
+        <div className="flex items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={searchQuery}
@@ -928,43 +919,87 @@ export default function GalleryView({
             />
           </div>
 
-          {allDateSections.length > 0 && (
-            <div className="relative flex items-center">
-              <Calendar className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
-              <select
-                aria-label="Filter by date"
-                value={dateFilter}
-                onChange={(e) => setDateFilter(e.target.value)}
-                className="min-h-[38px] rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
-              >
-                <option value="all">All Dates ({preDateFiltered.length})</option>
-                {allDateSections.map((sec) => (
-                  <option key={sec.key} value={sec.key}>
-                    {sec.label} ({sec.items.length})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setFilterMenuOpen((prev) => !prev)}
+              aria-label="Date and sort filters"
+              className={`relative flex min-h-[38px] items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition active:scale-95 ${
+                filterMenuOpen || dateFilter !== 'all' || sortBy !== 'newest'
+                  ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-300'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
+              }`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Filter</span>
+              {(dateFilter !== 'all' || sortBy !== 'newest') && (
+                <span className="h-1.5 w-1.5 rounded-full bg-indigo-600 dark:bg-indigo-400" />
+              )}
+            </button>
 
-          <select
-            aria-label="Sort files"
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value)}
-            className="min-h-[38px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
-          >
-            <option value="newest">Sort: Newest</option>
-            <option value="largest">Sort: Largest First</option>
-            <option value="name">Sort: Name A-Z</option>
-          </select>
+            {filterMenuOpen && (
+              <div className="animate-modal-pop absolute right-0 top-11 z-40 w-64 space-y-3 rounded-2xl border border-slate-200 bg-white p-3.5 text-slate-800 shadow-xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                {allDateSections.length > 0 && (
+                  <div className="space-y-1">
+                    <label className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      <Calendar className="h-3 w-3" />
+                      Date
+                    </label>
+                    <select
+                      aria-label="Filter by date"
+                      value={dateFilter}
+                      onChange={(e) => setDateFilter(e.target.value)}
+                      className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
+                    >
+                      <option value="all">All Dates ({preDateFiltered.length})</option>
+                      {allDateSections.map((sec) => (
+                        <option key={sec.key} value={sec.key}>
+                          {sec.label} ({sec.items.length})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Sort Order
+                  </label>
+                  <select
+                    aria-label="Sort files"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value)}
+                    className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
+                  >
+                    <option value="newest">Sort: Newest</option>
+                    <option value="largest">Sort: Largest First</option>
+                    <option value="name">Sort: Name A-Z</option>
+                  </select>
+                </div>
+
+                {(dateFilter !== 'all' || sortBy !== 'newest') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDateFilter('all');
+                      setSortBy('newest');
+                    }}
+                    className="w-full rounded-xl border border-slate-200 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    Reset Filters
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           {selectMode && displayedItems.length > 0 && (
             <button
               type="button"
               onClick={toggleSelectAllDisplayed}
-              className="min-h-[38px] rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 active:scale-95 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300"
+              className="min-h-[38px] shrink-0 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 active:scale-95 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300"
             >
-              {allDisplayedSelected ? 'Deselect All' : 'Select All'}
+              {allDisplayedSelected ? 'None' : 'All'}
             </button>
           )}
 
@@ -972,7 +1007,7 @@ export default function GalleryView({
             type="button"
             onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
             disabled={displayedItems.length === 0 && !selectMode}
-            className={`flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition active:scale-95 disabled:opacity-40 ${
+            className={`flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition active:scale-95 disabled:opacity-40 ${
               selectMode
                 ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
                 : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-white dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200'
