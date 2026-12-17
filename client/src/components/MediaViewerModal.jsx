@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatBytes, formatDateTime } from '../lib/mediaUtils.js';
+import { useBackHandler } from '../lib/backNavigation.js';
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -142,6 +143,9 @@ export default function MediaViewerModal({
     pauseAndResetVideo();
     onClose();
   }, [onClose, pauseAndResetVideo]);
+
+  useBackHandler(Boolean(currentItem), 30, handleClose);
+  useBackHandler(Boolean(currentItem) && detailsOpen, 50, () => setDetailsOpen(false));
 
   useEffect(() => {
     if (!currentItem) return;

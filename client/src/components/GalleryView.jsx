@@ -38,6 +38,7 @@ import {
   groupItemsByDate,
   useLongPress,
 } from '../lib/mediaUtils.js';
+import { useBackHandler } from '../lib/backNavigation.js';
 import MediaViewerModal from './MediaViewerModal.jsx';
 
 const CATEGORY_TABS = [
@@ -263,6 +264,14 @@ export default function GalleryView({
       window.removeEventListener('keydown', handleKey);
     };
   }, [openMenuId]);
+
+  useBackHandler(Boolean(deleteConfirmItems), 60, () => setDeleteConfirmItems(null));
+  useBackHandler(Boolean(moveModalItems), 60, () => setMoveModalItems(null));
+  useBackHandler(Boolean(openMenuId), 45, () => setOpenMenuId(null));
+  useBackHandler(selectMode, 20, () => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+  });
 
   const accountFiltered = useMemo(() => {
     if (filterAccountId === 0) return media;

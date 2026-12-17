@@ -30,6 +30,7 @@ import {
   groupItemsByDate,
   useLongPress,
 } from '../lib/mediaUtils.js';
+import { useBackHandler } from '../lib/backNavigation.js';
 import MediaViewerModal from './MediaViewerModal.jsx';
 
 const LOCAL_SHA_CACHE_KEY = 'pv_local_sha_cache';
@@ -224,6 +225,8 @@ export default function DeviceGalleryView({
     setSelectMode(false);
     setSelectedIds(new Set());
   }, []);
+
+  useBackHandler(selectMode, 20, exitSelectMode);
 
   const handleLongPressItem = useCallback((itemId) => {
     setSelectMode(true);
