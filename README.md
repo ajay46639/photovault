@@ -54,7 +54,13 @@ This project was conceptualized from an original idea to solve a real-world pers
 - **Direct-to-Drive Bulk & Takeout Uploader:** Upload entire folders (`webkitdirectory`) with `.json` Takeout metadata filtering, 2 concurrent workers, Pause/Resume/Cancel/Retry Failed controls, and automatic exponential backoff retries.
 - **Full-Screen Lightbox & File Manager:** Edge-to-edge photo zoom, HTML5 video streaming, category tabs (`Photos`, `Videos`, `Documents`, `Archives & Apps`, `Other`), search, sort (`Newest`, `Largest First`, `Name A-Z`), 3-dot quick actions (**Download**, **Share**, **Move to Vault**, **Delete**), and **Bulk Select Move & Delete**.
 - **On-Device Android Gallery & Native Share (Capacitor APK):** Browse local phone photos/videos via `MediaStore`, filter by **Not Backed Up**, run one-tap duplicate-free backups, and share local or cloud files via the native Android Share sheet.
-- **Light & Dark Themes:** Persistent `pv_theme` Light/Dark mode with responsive desktop glassmorphic navigation and a mobile-first bottom tab bar.
+- **Light & Dark Themes:** Persistent `pv_theme` Light/Dark mode with responsive desktop glassmorphic navigation, themed custom dropdowns, and a mobile-first bottom tab bar.
+
+### What's New in `v1.1.0`
+
+- **Instant Local-First Android Launch:** The Android APK opens directly into **On Device** local photos without blocking on Render cold starts or forcing cloud login first.
+- **Offline-Friendly Cached Startup:** Hydrates cached user/vault metadata immediately and registers a lightweight Service Worker shell cache (`sw.js`) while warming up the cloud backend in the background.
+- **Brevo OTP Password Reset & UI Polish:** Added 6-digit email OTP password reset via Brevo's HTTPS API, password visibility toggles, themed custom dropdowns, Android back-button handling (`@capacitor/app`), and updated PhotoVault launcher/splash branding.
 
 ---
 
@@ -63,8 +69,9 @@ This project was conceptualized from an original idea to solve a real-world pers
 | Layer | Technology | Purpose |
 | :--- | :--- | :--- |
 | **Frontend Web** | React 18, Vite 6, Tailwind CSS | Responsive Light/Dark UI, Lightbox, browser `crypto.subtle` SHA-256, 8 MB chunked uploader |
-| **Mobile Wrapper** | Capacitor 6 (Android), MediaStore, Share, Filesystem | Native APK connecting live to Vercel with on-device gallery & native sharing |
+| **Mobile Wrapper** | Capacitor 6 (Android), App, MediaStore, Share, Filesystem | Native APK defaulting to on-device photos with hardware back navigation & native sharing |
 | **Backend API** | Node.js, Express | JWT + bcrypt auth, 6-digit PIN gate, Drive OAuth/Picker/Thumbnail/Stream proxies |
+| **Email API** | Brevo (Transactional Email HTTP API) | Sends 6-digit password-reset OTP emails over HTTPS from Render |
 | **Database** | PostgreSQL (Neon) | `users`, `accounts`, and `media_items` with per-user unique constraints & automatic schema migration |
 | **Cloud Storage** | Google Drive API v3 & Photos Picker API | Resumable direct uploads, full-drive indexing, cross-account file moves, quota inspection |
 | **Hosting** | Vercel (Client) + Render (Server) | Zero-cost cloud deployment with automatic GitHub CI/CD |
@@ -98,6 +105,10 @@ DATABASE_URL=postgresql://user:password@ep-example.neon.tech/neondb?sslmode=requ
 GOOGLE_CLIENT_ID=your-google-client-id.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=your-google-client-secret
 GOOGLE_REDIRECT_URI=http://localhost:5000/api/accounts/oauth/callback
+
+# Brevo HTTP Email API (for Password Reset OTP)
+BREVO_API_KEY=
+BREVO_SENDER_EMAIL=
 ```
 
 > **Google Cloud Console:** Enable **Google Drive API** and **Google Photos Picker API**, add `https://www.googleapis.com/auth/drive`, `https://www.googleapis.com/auth/userinfo.email`, and `https://www.googleapis.com/auth/photospicker.mediaitems.readonly` scopes, and register your callback URI.
@@ -135,6 +146,8 @@ The installable APK is generated at `client/android/app/build/outputs/apk/debug/
 
 <div align="center">
 
-Built by **Ajay Prajapati** — explore more projects at [apcreationz.vercel.app](https://apcreationz.vercel.app)
+Built by **Ajay Prajapati** (**APCREATIONZ**) — explore more projects at [apcreationz.vercel.app](https://apcreationz.vercel.app)
+
+**Contributors:** [Krishnapal Patidar](https://github.com/krishnapalpatidar660)
 
 </div>
