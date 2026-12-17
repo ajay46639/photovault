@@ -1147,16 +1147,6 @@ export default function GalleryView({
                           )
                         )}
 
-                        {/* Bottom-Right: Minimal Cloud-Check Indicator (for visual tiles) */}
-                        {isVisualMedia && (
-                          <span
-                            title="Backed up in Cloud"
-                            className="pointer-events-none absolute bottom-1.5 right-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600/85 text-white shadow-sm backdrop-blur-sm"
-                          >
-                            <Check className="h-3 w-3 stroke-[2.5]" />
-                          </span>
-                        )}
-
                         {/* Top-Right: Subtle 3-Dot Action Menu (hover/focus on visual tiles, always visible on docs) */}
                         {!selectMode && (
                           <div
