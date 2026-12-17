@@ -56,7 +56,7 @@ function PasswordInput({
   );
 }
 
-export default function AuthScreen({ onAuthSuccess, theme, onToggleTheme }) {
+export default function AuthScreen({ onAuthSuccess, theme, onToggleTheme, embedded = false }) {
   const [viewMode, setViewMode] = useState('auth'); // 'auth' | 'forgot-step1' | 'forgot-step2'
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
   const [email, setEmail] = useState('');
@@ -159,13 +159,23 @@ export default function AuthScreen({ onAuthSuccess, theme, onToggleTheme }) {
   }
 
   return (
-    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-slate-50 px-4 py-10 text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
+    <div
+      className={`relative flex flex-col items-center justify-center overflow-hidden px-4 text-slate-900 transition-colors duration-200 dark:text-slate-100 ${
+        embedded
+          ? 'py-6'
+          : 'min-h-screen bg-slate-50 py-10 dark:bg-slate-950'
+      }`}
+    >
       {/* Ambient gradient glow */}
-      <div className="pointer-events-none absolute -top-32 left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-indigo-500/15 blur-3xl dark:bg-indigo-500/20" />
-      <div className="pointer-events-none absolute -bottom-32 right-1/4 h-80 w-80 rounded-full bg-violet-500/15 blur-3xl dark:bg-violet-500/15" />
+      {!embedded && (
+        <>
+          <div className="pointer-events-none absolute -top-32 left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-indigo-500/15 blur-3xl dark:bg-indigo-500/20" />
+          <div className="pointer-events-none absolute -bottom-32 right-1/4 h-80 w-80 rounded-full bg-violet-500/15 blur-3xl dark:bg-violet-500/15" />
+        </>
+      )}
 
       {/* Theme Toggle */}
-      {onToggleTheme && (
+      {!embedded && onToggleTheme && (
         <button
           type="button"
           onClick={onToggleTheme}
@@ -440,7 +450,7 @@ export default function AuthScreen({ onAuthSuccess, theme, onToggleTheme }) {
         )}
       </div>
 
-      <Footer className="mt-6" />
+      {!embedded && <Footer className="mt-6" />}
     </div>
   );
 }

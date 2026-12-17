@@ -19,6 +19,7 @@ import {
   pollPickerSession,
 } from '../lib/api.js';
 import { uploadFileDirectToDrive } from '../lib/directUpload.js';
+import CustomSelect from './CustomSelect.jsx';
 
 const CONCURRENCY = 2;
 
@@ -369,18 +370,26 @@ export default function SmartSyncView({ vaults, vaultById, stats, onUploadComple
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={pickerAccountId}
-              onChange={(e) => setPickerAccountId(e.target.value)}
-              disabled={pickerStatus !== '' || vaults.length === 0}
-              className="min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-            >
-              {vaults.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label}: {v.shortEmail}
-                </option>
-              ))}
-            </select>
+            <div className="min-w-[200px]">
+              <CustomSelect
+                ariaLabel="Select vault for Google Photos Picker"
+                value={pickerAccountId}
+                onChange={(val) => setPickerAccountId(String(val))}
+                disabled={pickerStatus !== '' || vaults.length === 0}
+                compact={false}
+                placeholder="No vaults linked"
+                menuAlign="left"
+                menuClassName="min-w-[240px]"
+                options={vaults.map((v) => ({
+                  value: String(v.id),
+                  label: v.label,
+                  sublabel: (v.email || '').toLowerCase(),
+                  lowercaseSublabel: true,
+                  dotClass: v.color.dot,
+                  softBgClass: `${v.color.softBg} text-slate-900 dark:text-white`,
+                }))}
+              />
+            </div>
 
             {pickerStatus === '' ? (
               <button

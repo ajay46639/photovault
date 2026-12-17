@@ -32,6 +32,7 @@ import {
   useLongPress,
 } from '../lib/mediaUtils.js';
 import { useBackHandler } from '../lib/backNavigation.js';
+import CustomSelect from './CustomSelect.jsx';
 import MediaViewerModal from './MediaViewerModal.jsx';
 
 const LOCAL_SHA_CACHE_KEY = 'pv_local_sha_cache';
@@ -65,6 +66,8 @@ export default function DeviceGalleryView({
   vaults,
   onBackupComplete,
   onLocalItemsLoaded,
+  isCloudAuthenticated = true,
+  onRequireCloudAuth,
 }) {
   const isNative = isNativePlatform();
 
@@ -290,6 +293,11 @@ export default function DeviceGalleryView({
   }
 
   async function backupQueueItems(queue, skippedBacked = 0) {
+    if (!isCloudAuthenticated) {
+      setError('Sign in to PhotoVault Cloud to back up local photos.');
+      onRequireCloudAuth?.();
+      return;
+    }
     if (vaults.length === 0) {
       setError('Link at least one Google Drive vault in Storage Hub first.');
       return;
@@ -437,33 +445,46 @@ export default function DeviceGalleryView({
     <div className="animate-fade-in space-y-3">
       {/* Single Compact Horizontal Row: Status Dropdown • Date Dropdown • More (⋮) Menu */}
       <div className="flex items-center gap-2 rounded-2xl border border-slate-200/90 bg-white p-2.5 shadow-sm sm:p-3 dark:border-slate-800 dark:bg-slate-900/80">
-        <select
-          aria-label="Filter by backup status"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          className="min-h-[38px] min-w-0 flex-1 truncate rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 outline-none transition focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-        >
-          <option value="all">All ({counts.all})</option>
-          <option value="unbacked">Not Backed Up ({counts.unbacked})</option>
-          <option value="backed">Backed Up ({counts.backed})</option>
-        </select>
+        <div className="min-w-0 flex-1">
+          <CustomSelect
+            ariaLabel="Filter by backup status"
+            value={filter}
+            onChange={(val) => setFilter(String(val))}
+            menuAlign="left"
+            menuClassName="min-w-[205px]"
+            options={[
+              { value: 'all', label: `All (${counts.all})`, dotClass: 'bg-indigo-500' },
+              {
+                value: 'unbacked',
+                label: `Not Backed Up (${counts.unbacked})`,
+                dotClass: 'bg-amber-500',
+              },
+              {
+                value: 'backed',
+                label: `Backed Up (${counts.backed})`,
+                dotClass: 'bg-emerald-500',
+              },
+            ]}
+          />
+        </div>
 
-        <div className="relative min-w-0 flex-1">
-          <Calendar className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-          <select
-            aria-label="Filter by date"
+        <div className="min-w-0 flex-1">
+          <CustomSelect
+            ariaLabel="Filter by date"
             value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value)}
+            onChange={(val) => setDateFilter(String(val))}
             disabled={allDateSections.length === 0}
-            className="min-h-[38px] w-full min-w-0 truncate rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-2.5 text-xs font-semibold text-slate-700 outline-none transition focus:border-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-          >
-            <option value="all">All Dates ({statusFiltered.length})</option>
-            {allDateSections.map((sec) => (
-              <option key={sec.key} value={sec.key}>
-                {sec.label} ({sec.items.length})
-              </option>
-            ))}
-          </select>
+            leftIcon={Calendar}
+            menuAlign="right"
+            menuClassName="min-w-[200px]"
+            options={[
+              { value: 'all', label: `All Dates (${statusFiltered.length})` },
+              ...allDateSections.map((sec) => ({
+                value: sec.key,
+                label: `${sec.label} (${sec.items.length})`,
+              })),
+            ]}
+          />
         </div>
 
         {selectMode && (

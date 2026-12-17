@@ -5,7 +5,7 @@ import Footer from './Footer.jsx';
 
 const PIN_LENGTH = 6;
 
-export default function PinGateScreen({ onUnlock, theme, onToggleTheme }) {
+export default function PinGateScreen({ onUnlock, theme, onToggleTheme, embedded = false }) {
   const [digits, setDigits] = useState(Array(PIN_LENGTH).fill(''));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -107,11 +107,21 @@ export default function PinGateScreen({ onUnlock, theme, onToggleTheme }) {
   }
 
   return (
-    <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-slate-50 px-4 py-10 text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
-      <div className="pointer-events-none absolute -top-32 left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-indigo-500/15 blur-3xl dark:bg-indigo-500/20" />
-      <div className="pointer-events-none absolute -bottom-32 right-1/4 h-80 w-80 rounded-full bg-violet-500/15 blur-3xl dark:bg-violet-500/15" />
+    <div
+      className={`relative flex flex-col items-center justify-center overflow-hidden px-4 text-slate-900 transition-colors duration-200 dark:text-slate-100 ${
+        embedded
+          ? 'py-6'
+          : 'min-h-screen bg-slate-50 py-10 dark:bg-slate-950'
+      }`}
+    >
+      {!embedded && (
+        <>
+          <div className="pointer-events-none absolute -top-32 left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-indigo-500/15 blur-3xl dark:bg-indigo-500/20" />
+          <div className="pointer-events-none absolute -bottom-32 right-1/4 h-80 w-80 rounded-full bg-violet-500/15 blur-3xl dark:bg-violet-500/15" />
+        </>
+      )}
 
-      {onToggleTheme && (
+      {!embedded && onToggleTheme && (
         <button
           type="button"
           onClick={onToggleTheme}
@@ -186,7 +196,7 @@ export default function PinGateScreen({ onUnlock, theme, onToggleTheme }) {
         </form>
       </div>
 
-      <Footer className="mt-6" />
+      {!embedded && <Footer className="mt-6" />}
     </div>
   );
 }

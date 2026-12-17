@@ -1,6 +1,8 @@
 export const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 const BASE = `${API_ORIGIN}/api`;
 const TOKEN_KEY = 'pv_token';
+const USER_CACHE_KEY = 'pv_user';
+const CLOUD_CACHE_KEY = 'pv_cloud_cache_v1';
 const PIN_TOKEN_KEY = 'pv_pin_token';
 const PRESERVED_PV_KEYS = new Set(['pv_theme', 'pv_pin_token']);
 
@@ -19,8 +21,67 @@ export function setAuthToken(token) {
   }
 }
 
+export function getCachedUser() {
+  try {
+    const raw = localStorage.getItem(USER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.id && parsed.email ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedUser(user) {
+  try {
+    if (user && user.id) {
+      localStorage.setItem(
+        USER_CACHE_KEY,
+        JSON.stringify({ id: user.id, email: user.email, created_at: user.created_at || null })
+      );
+    } else {
+      localStorage.removeItem(USER_CACHE_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getCachedCloudData(userId) {
+  if (!userId) return null;
+  try {
+    const raw = localStorage.getItem(CLOUD_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || Number(parsed.userId) !== Number(userId)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedCloudData(userId, { mode, accounts, media, stats }) {
+  if (!userId) return;
+  try {
+    localStorage.setItem(
+      CLOUD_CACHE_KEY,
+      JSON.stringify({
+        userId,
+        mode: mode || 'live',
+        accounts: Array.isArray(accounts) ? accounts : [],
+        media: Array.isArray(media) ? media.slice(0, 500) : [],
+        stats: stats || null,
+        cachedAt: Date.now(),
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function clearUserSessionData({ keepToken = false } = {}) {
-  localStorage.removeItem('pv_user');
+  localStorage.removeItem(USER_CACHE_KEY);
+  localStorage.removeItem(CLOUD_CACHE_KEY);
   localStorage.removeItem('pv_local_sha_cache');
   if (!keepToken) {
     localStorage.removeItem(TOKEN_KEY);
@@ -62,7 +123,7 @@ export function setPinRequiredHandler(fn) {
 }
 
 async function requestJson(path, options = {}, fallbackError = 'Request failed') {
-  const { skipAuth = false, headers: customHeaders, ...fetchOptions } = options;
+  const { skipAuth = false, timeoutMs = 0, headers: customHeaders, ...fetchOptions } = options;
   const headers = new Headers(customHeaders || {});
 
   const pinToken = getPinToken();
@@ -75,10 +136,25 @@ async function requestJson(path, options = {}, fallbackError = 'Request failed')
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(`${BASE}${path}`, {
-    ...fetchOptions,
-    headers,
-  });
+  let controller = null;
+  let timerId = null;
+  let signal = fetchOptions.signal;
+  if (timeoutMs > 0 && !signal && typeof AbortController !== 'undefined') {
+    controller = new AbortController();
+    signal = controller.signal;
+    timerId = setTimeout(() => controller.abort(), timeoutMs);
+  }
+
+  let res;
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      ...fetchOptions,
+      signal,
+      headers,
+    });
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
 
   const text = await res.text();
   let data = null;

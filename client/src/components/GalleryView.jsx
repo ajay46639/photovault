@@ -40,6 +40,7 @@ import {
   useLongPress,
 } from '../lib/mediaUtils.js';
 import { useBackHandler } from '../lib/backNavigation.js';
+import CustomSelect from './CustomSelect.jsx';
 import MediaViewerModal from './MediaViewerModal.jsx';
 
 const CATEGORY_TABS = [
@@ -875,35 +876,48 @@ export default function GalleryView({
       <div className="space-y-2 rounded-2xl border border-slate-200/90 bg-white p-2.5 shadow-sm sm:p-3 dark:border-slate-800 dark:bg-slate-900/80">
         {/* Row 1: Vault & Type Dropdowns */}
         <div className="grid grid-cols-2 gap-2">
-          <select
-            aria-label="Filter by vault"
+          <CustomSelect
+            ariaLabel="Filter by vault"
             value={filterAccountId}
-            onChange={(e) => setFilterAccountId(Number(e.target.value))}
-            className="min-h-[38px] w-full min-w-0 truncate rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 outline-none transition focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
-          >
-            <option value={0}>All Vaults ({media.length})</option>
-            {vaults.map((vault) => {
-              const count = media.filter((m) => Number(m.account_id) === Number(vault.id)).length;
-              return (
-                <option key={vault.id} value={vault.id}>
-                  {vault.label} ({count})
-                </option>
-              );
-            })}
-          </select>
+            onChange={(val) => setFilterAccountId(Number(val))}
+            menuAlign="left"
+            menuClassName="min-w-[235px]"
+            options={[
+              {
+                value: 0,
+                label: `All Vaults (${media.length})`,
+                sublabel:
+                  vaults.length > 0
+                    ? `${vaults.length} linked vault${vaults.length === 1 ? '' : 's'}`
+                    : undefined,
+                dotClass: 'bg-gradient-to-tr from-indigo-500 via-violet-500 to-sky-500',
+              },
+              ...vaults.map((vault) => {
+                const count = media.filter((m) => Number(m.account_id) === Number(vault.id)).length;
+                return {
+                  value: vault.id,
+                  label: `${vault.label} (${count})`,
+                  sublabel: (vault.email || '').toLowerCase(),
+                  lowercaseSublabel: true,
+                  dotClass: vault.color.dot,
+                  softBgClass: `${vault.color.softBg} text-slate-900 dark:text-white`,
+                };
+              }),
+            ]}
+          />
 
-          <select
-            aria-label="Filter by file type"
+          <CustomSelect
+            ariaLabel="Filter by file type"
             value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            className="min-h-[38px] w-full min-w-0 truncate rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-semibold text-slate-700 outline-none transition focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
-          >
-            {CATEGORY_TABS.map((tab) => (
-              <option key={tab.id} value={tab.id}>
-                {tab.id === 'all' ? 'All Types' : tab.label} ({categoryCounts[tab.id]})
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setCategoryFilter(String(val))}
+            menuAlign="right"
+            menuClassName="min-w-[195px]"
+            options={CATEGORY_TABS.map((tab) => ({
+              value: tab.id,
+              label: `${tab.id === 'all' ? 'All Types' : tab.label} (${categoryCounts[tab.id]})`,
+              dotClass: tab.dot,
+            }))}
+          />
         </div>
 
         {/* Row 2: Search, Date/Sort Filter Popover, and Select */}
@@ -945,19 +959,20 @@ export default function GalleryView({
                       <Calendar className="h-3 w-3" />
                       Date
                     </label>
-                    <select
-                      aria-label="Filter by date"
+                    <CustomSelect
+                      ariaLabel="Filter by date"
                       value={dateFilter}
-                      onChange={(e) => setDateFilter(e.target.value)}
-                      className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
-                    >
-                      <option value="all">All Dates ({preDateFiltered.length})</option>
-                      {allDateSections.map((sec) => (
-                        <option key={sec.key} value={sec.key}>
-                          {sec.label} ({sec.items.length})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setDateFilter(String(val))}
+                      leftIcon={Calendar}
+                      menuAlign="left"
+                      options={[
+                        { value: 'all', label: `All Dates (${preDateFiltered.length})` },
+                        ...allDateSections.map((sec) => ({
+                          value: sec.key,
+                          label: `${sec.label} (${sec.items.length})`,
+                        })),
+                      ]}
+                    />
                   </div>
                 )}
 
@@ -965,16 +980,17 @@ export default function GalleryView({
                   <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                     Sort Order
                   </label>
-                  <select
-                    aria-label="Sort files"
+                  <CustomSelect
+                    ariaLabel="Sort files"
                     value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value)}
-                    className="min-h-[38px] w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 outline-none focus:border-indigo-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200"
-                  >
-                    <option value="newest">Sort: Newest</option>
-                    <option value="largest">Sort: Largest First</option>
-                    <option value="name">Sort: Name A-Z</option>
-                  </select>
+                    onChange={(val) => setSortBy(String(val))}
+                    menuAlign="left"
+                    options={[
+                      { value: 'newest', label: 'Sort: Newest' },
+                      { value: 'largest', label: 'Sort: Largest First' },
+                      { value: 'name', label: 'Sort: Name A-Z' },
+                    ]}
+                  />
                 </div>
 
                 {(dateFilter !== 'all' || sortBy !== 'newest') && (

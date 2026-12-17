@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Cloud, CloudOff, Loader2 } from 'lucide-react';
 import Navbar from './components/Navbar.jsx';
 import PinGateScreen from './components/PinGateScreen.jsx';
 import AuthScreen from './components/AuthScreen.jsx';
@@ -19,11 +19,16 @@ import {
   fetchPinStatus,
   fetchSyncStats,
   getAuthToken,
+  getCachedCloudData,
+  getCachedUser,
+  getPinToken,
   moveMediaItem,
   refreshAccountQuotas,
   renameMediaItem,
   setActiveAccount,
   setAuthToken,
+  setCachedCloudData,
+  setCachedUser,
   setPinRequiredHandler,
   setPinToken,
   setUnauthorizedHandler,
@@ -31,10 +36,34 @@ import {
 import { applyTheme, getInitialTheme } from './lib/theme.js';
 import { buildVaultMap } from './lib/vaults.js';
 import { getNameSizeKey } from './lib/mediaUtils.js';
+import { isNativePlatform } from './lib/nativeBridge.js';
 import { useBackHandler, useBackNavigationRoot } from './lib/backNavigation.js';
 
 const LOCAL_INDEX_STORAGE_KEY = 'pv_local_namesize_keys';
 const DOWNLOADED_IDS_STORAGE_KEY = 'pv_downloaded_cloud_ids';
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function withWarmupRetry(fn, { retries = 2, delays = [2000, 4000] } = {}) {
+  let lastError;
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      const status = err?.status;
+      if (status && status < 500) {
+        throw err;
+      }
+      if (attempt < retries) {
+        await sleep(delays[attempt] ?? 3000);
+      }
+    }
+  }
+  throw lastError;
+}
 
 function loadStoredSet(key) {
   try {
@@ -54,21 +83,38 @@ function saveStoredSet(key, set) {
 }
 
 export default function App() {
+  const isNative = isNativePlatform();
+  const defaultTab = isNative ? 'device' : 'gallery';
+
+  const initialToken = useMemo(() => getAuthToken(), []);
+  const initialCachedUser = useMemo(
+    () => (initialToken ? getCachedUser() : null),
+    [initialToken]
+  );
+  const initialCloudCache = useMemo(
+    () => (initialCachedUser ? getCachedCloudData(initialCachedUser.id) : null),
+    [initialCachedUser]
+  );
+  const hasCachedPin = useMemo(() => Boolean(getPinToken()), []);
+
   const [theme, setTheme] = useState(() => getInitialTheme());
-  const [pinChecking, setPinChecking] = useState(true);
-  const [pinUnlocked, setPinUnlocked] = useState(false);
+  const [pinChecking, setPinChecking] = useState(() => !isNative && !hasCachedPin);
+  const [pinUnlocked, setPinUnlocked] = useState(() => hasCachedPin);
 
-  const [token, setToken] = useState(() => getAuthToken());
-  const [user, setUser] = useState(null);
-  const [authChecking, setAuthChecking] = useState(() => Boolean(getAuthToken()));
+  const [token, setToken] = useState(() => initialToken);
+  const [user, setUser] = useState(() => initialCachedUser);
+  const [authChecking, setAuthChecking] = useState(
+    () => !isNative && Boolean(initialToken) && !initialCachedUser
+  );
 
-  const [activeTab, setActiveTab] = useState('gallery');
+  const [activeTab, setActiveTab] = useState(defaultTab);
   const [health, setHealth] = useState(null);
-  const [mode, setMode] = useState('demo');
-  const [accounts, setAccounts] = useState([]);
-  const [media, setMedia] = useState([]);
-  const [stats, setStats] = useState(null);
+  const [mode, setMode] = useState(() => initialCloudCache?.mode || 'demo');
+  const [accounts, setAccounts] = useState(() => initialCloudCache?.accounts || []);
+  const [media, setMedia] = useState(() => initialCloudCache?.media || []);
+  const [stats, setStats] = useState(() => initialCloudCache?.stats || null);
   const [loadingData, setLoadingData] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState(() => (initialToken ? 'connecting' : 'idle'));
   const [loadError, setLoadError] = useState('');
   const [localNameSizeKeys, setLocalNameSizeKeys] = useState(() =>
     loadStoredSet(LOCAL_INDEX_STORAGE_KEY)
@@ -92,9 +138,7 @@ export default function App() {
   }, []);
 
   useBackNavigationRoot({ onShowExitToast: showExitToast });
-  useBackHandler(Boolean(token && user) && activeTab !== 'gallery', 10, () =>
-    setActiveTab('gallery')
-  );
+  useBackHandler(activeTab !== defaultTab, 10, () => setActiveTab(defaultTab));
 
   const handleLocalItemsLoaded = useCallback((localItems) => {
     const next = new Set(
@@ -142,10 +186,11 @@ export default function App() {
     setStats(null);
     setHealth(null);
     setMode('demo');
-    setActiveTab('gallery');
+    setActiveTab(defaultTab);
     setLoadingData(false);
+    setCloudStatus('idle');
     setLoadError('');
-  }, []);
+  }, [defaultTab]);
 
   const handleLogout = useCallback(() => {
     clearAuthToken();
@@ -168,41 +213,66 @@ export default function App() {
     };
   }, [handleLogout, handlePinRequired]);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async ({ targetUserId = null, silent = false } = {}) => {
     setLoadError('');
-    setLoadingData(true);
+    if (!silent) setLoadingData(true);
+    setCloudStatus('connecting');
     try {
-      const [h, acData, mediaData, statData] = await Promise.all([
-        fetchHealth(),
-        fetchAccounts(),
-        fetchMedia(),
-        fetchSyncStats(),
-      ]);
+      const [h, acData, mediaData, statData] = await withWarmupRetry(() =>
+        Promise.all([
+          fetchHealth(),
+          fetchAccounts(),
+          fetchMedia(),
+          fetchSyncStats(),
+        ])
+      );
+      const nextMode = acData.mode || 'demo';
+      const nextAccounts = acData.accounts || [];
+      const nextMedia = mediaData.items || [];
       setHealth(h);
-      setMode(acData.mode || 'demo');
-      setAccounts(acData.accounts || []);
-      setMedia(mediaData.items || []);
+      setMode(nextMode);
+      setAccounts(nextAccounts);
+      setMedia(nextMedia);
       setStats(statData);
+      setCloudStatus('ready');
+
+      const cacheOwnerId = targetUserId || getCachedUser()?.id;
+      if (cacheOwnerId) {
+        setCachedCloudData(cacheOwnerId, {
+          mode: nextMode,
+          accounts: nextAccounts,
+          media: nextMedia,
+          stats: statData,
+        });
+      }
+      return true;
     } catch (err) {
-      if (err.status === 401) return;
-      console.error('Failed to load initial data:', err);
-      setLoadError(err.message || 'Failed to connect to PhotoVault API');
+      if (err.status === 401) return false;
+      console.error('Failed to load cloud data:', err);
+      setCloudStatus('offline');
+      setLoadError(err.message || 'Cloud backend is waking up or unreachable.');
+      return false;
     } finally {
-      setLoadingData(false);
+      if (!silent) setLoadingData(false);
     }
   }, []);
 
-  // Step 1: Check 6-digit site access PIN status on boot
+  // Step 1: Check 6-digit site access PIN status in the background (non-blocking when cached or native)
   useEffect(() => {
     let cancelled = false;
     async function checkPin() {
       try {
-        const status = await fetchPinStatus();
+        const status = await withWarmupRetry(() => fetchPinStatus(), {
+          retries: 1,
+          delays: [2000],
+        });
         if (cancelled) return;
         setPinUnlocked(!status.required || Boolean(status.unlocked));
       } catch {
-        // If backend unreachable on boot, allow proceeding so error banner / AuthScreen shows clearly
-        if (!cancelled) setPinUnlocked(true);
+        // If backend is unreachable/waking up, never wipe PIN or block native local gallery
+        if (!cancelled) {
+          setPinUnlocked(true);
+        }
       } finally {
         if (!cancelled) setPinChecking(false);
       }
@@ -213,26 +283,33 @@ export default function App() {
     };
   }, []);
 
-  // Step 2: Once PIN is unlocked, verify existing user JWT session
+  // Step 2: Verify existing user JWT session & warm up cloud data in the background
   useEffect(() => {
     if (pinChecking || !pinUnlocked) return;
     let cancelled = false;
     async function initSession() {
       const storedToken = getAuthToken();
       if (!storedToken) {
+        setCloudStatus('idle');
         setAuthChecking(false);
         return;
       }
-      setAuthChecking(true);
+      const cached = getCachedUser();
+      if (!isNative && !cached) {
+        setAuthChecking(true);
+      }
+      setCloudStatus('connecting');
       try {
-        const meRes = await fetchCurrentUser();
+        const meRes = await withWarmupRetry(() => fetchCurrentUser());
         if (cancelled) return;
         setUser(meRes.user);
-        await loadAll();
+        setCachedUser(meRes.user);
+        await loadAll({ targetUserId: meRes.user.id, silent: Boolean(cached || isNative) });
       } catch (err) {
         if (cancelled) return;
         if (err.status !== 401) {
-          setLoadError(err.message || 'Failed to verify session');
+          setCloudStatus('offline');
+          setLoadError(err.message || 'Cloud backend is waking up or unreachable.');
         }
       } finally {
         if (!cancelled) setAuthChecking(false);
@@ -242,7 +319,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [pinChecking, pinUnlocked, loadAll]);
+  }, [pinChecking, pinUnlocked, isNative, loadAll]);
 
   // Keep multi-tab sessions isolated if JWT changes or clears in another tab
   useEffect(() => {
@@ -257,19 +334,21 @@ export default function App() {
         resetSessionState();
         setUser(null);
         setToken(latestToken);
-        setAuthChecking(true);
+        if (!isNative) setAuthChecking(true);
+        setCloudStatus('connecting');
         fetchCurrentUser()
           .then((meRes) => {
             setUser(meRes.user);
-            return loadAll();
+            setCachedUser(meRes.user);
+            return loadAll({ targetUserId: meRes.user.id });
           })
-          .catch(() => {})
+          .catch(() => setCloudStatus('offline'))
           .finally(() => setAuthChecking(false));
       }
     }
     window.addEventListener('storage', handleStorageChange);
     return () => window.removeEventListener('storage', handleStorageChange);
-  }, [token, handleLogout, resetSessionState, loadAll]);
+  }, [token, isNative, handleLogout, resetSessionState, loadAll]);
 
   function handlePinUnlocked(pinToken) {
     setPinToken(pinToken);
@@ -280,10 +359,11 @@ export default function App() {
     clearUserSessionData();
     resetSessionState();
     setAuthToken(nextToken);
+    setCachedUser(nextUser);
     setToken(nextToken);
     setUser(nextUser);
     setAuthChecking(false);
-    loadAll();
+    loadAll({ targetUserId: nextUser?.id });
   }
 
   async function handleSetActive(id) {
@@ -352,7 +432,7 @@ export default function App() {
     return res.item;
   }
 
-  if (pinChecking) {
+  if (!isNative && pinChecking) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
         <div className="flex items-center gap-2.5 text-xs font-medium">
@@ -363,7 +443,7 @@ export default function App() {
     );
   }
 
-  if (!pinUnlocked) {
+  if (!isNative && !pinUnlocked) {
     return (
       <PinGateScreen
         onUnlock={handlePinUnlocked}
@@ -373,7 +453,7 @@ export default function App() {
     );
   }
 
-  if (authChecking) {
+  if (!isNative && authChecking) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
         <div className="flex items-center gap-2.5 text-xs font-medium">
@@ -384,7 +464,7 @@ export default function App() {
     );
   }
 
-  if (!token || !user) {
+  if (!isNative && (!token || !user)) {
     return (
       <AuthScreen
         onAuthSuccess={handleAuthSuccess}
@@ -393,6 +473,8 @@ export default function App() {
       />
     );
   }
+
+  const isCloudAuthenticated = Boolean(token && user && pinUnlocked);
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 transition-colors duration-200 dark:bg-slate-950 dark:text-slate-100">
@@ -409,19 +491,70 @@ export default function App() {
       />
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 pt-5 sm:py-6">
-        {loadError && (
-          <div className="mb-5 flex items-center justify-between gap-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
-            <span>{loadError}</span>
+        {token && cloudStatus === 'connecting' && (
+          <div className="mb-4 flex items-center justify-between gap-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/80 px-3.5 py-2 text-xs font-medium text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300">
+            <span className="flex items-center gap-2">
+              <Cloud className="h-3.5 w-3.5 shrink-0" />
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              <span>Connecting to cloud…</span>
+            </span>
+            {accounts.length > 0 && (
+              <span className="text-[11px] opacity-80">Showing cached vaults</span>
+            )}
+          </div>
+        )}
+
+        {(cloudStatus === 'offline' || loadError) && (
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            <span className="flex min-w-0 items-center gap-2">
+              <CloudOff className="h-4 w-4 shrink-0" />
+              <span className="truncate">
+                {isNative && activeTab === 'device'
+                  ? 'Cloud waking up or offline — local phone photos are ready.'
+                  : loadError || 'Cloud backend is waking up or offline.'}
+              </span>
+            </span>
             <button
-              onClick={loadAll}
-              className="shrink-0 rounded-xl border border-rose-300 bg-white px-3 py-1.5 font-semibold text-rose-700 transition hover:bg-rose-100 active:scale-95 dark:border-rose-500/40 dark:bg-rose-950/60 dark:text-rose-200"
+              type="button"
+              onClick={() => loadAll({ targetUserId: user?.id })}
+              className="shrink-0 rounded-xl border border-amber-300 bg-white px-3 py-1 font-semibold text-amber-800 transition hover:bg-amber-100 active:scale-95 dark:border-amber-500/40 dark:bg-amber-950/60 dark:text-amber-200"
             >
               Retry
             </button>
           </div>
         )}
 
-        {activeTab === 'gallery' && (
+        {activeTab === 'device' && (
+          <DeviceGalleryView
+            key={`device-${user?.id || 'guest'}`}
+            cloudMedia={media}
+            vaults={vaults}
+            isCloudAuthenticated={isCloudAuthenticated}
+            onRequireCloudAuth={() => setActiveTab('storage')}
+            onBackupComplete={() => loadAll({ targetUserId: user?.id })}
+            onLocalItemsLoaded={handleLocalItemsLoaded}
+          />
+        )}
+
+        {activeTab !== 'device' && !pinUnlocked && (
+          <PinGateScreen
+            embedded
+            onUnlock={handlePinUnlocked}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+          />
+        )}
+
+        {activeTab !== 'device' && pinUnlocked && (!token || !user) && (
+          <AuthScreen
+            embedded
+            onAuthSuccess={handleAuthSuccess}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+          />
+        )}
+
+        {activeTab === 'gallery' && isCloudAuthenticated && (
           <GalleryView
             key={`gallery-${user.id}`}
             media={media}
@@ -435,38 +568,28 @@ export default function App() {
             onMoveItem={handleMoveItem}
             onDeleteItem={handleDeleteItem}
             onRenameItem={handleRenameItem}
-            onRefreshData={loadAll}
+            onRefreshData={() => loadAll({ targetUserId: user.id })}
           />
         )}
 
-        {activeTab === 'device' && (
-          <DeviceGalleryView
-            key={`device-${user.id}`}
-            cloudMedia={media}
-            vaults={vaults}
-            onBackupComplete={loadAll}
-            onLocalItemsLoaded={handleLocalItemsLoaded}
-          />
-        )}
-
-        {activeTab === 'storage' && (
+        {activeTab === 'storage' && isCloudAuthenticated && (
           <StorageHub
             key={`storage-${user.id}`}
             vaults={vaults}
             loading={loadingData}
             onSetActive={handleSetActive}
             onRefreshQuotas={handleRefreshQuotas}
-            onScanComplete={loadAll}
+            onScanComplete={() => loadAll({ targetUserId: user.id })}
           />
         )}
 
-        {activeTab === 'sync' && (
+        {activeTab === 'sync' && isCloudAuthenticated && (
           <SmartSyncView
             key={`sync-${user.id}`}
             vaults={vaults}
             vaultById={vaultById}
             stats={stats}
-            onUploadComplete={loadAll}
+            onUploadComplete={() => loadAll({ targetUserId: user.id })}
           />
         )}
       </main>
