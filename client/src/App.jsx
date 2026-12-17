@@ -10,6 +10,7 @@ import StorageHub from './components/StorageHub.jsx';
 import SmartSyncView from './components/SmartSyncView.jsx';
 import {
   clearAuthToken,
+  clearUserSessionData,
   deleteMediaItem,
   fetchAccounts,
   fetchCurrentUser,
@@ -62,16 +63,24 @@ export default function App() {
 
   const { vaults, vaultById } = useMemo(() => buildVaultMap(accounts), [accounts]);
 
+  const resetSessionState = useCallback(() => {
+    setAccounts([]);
+    setMedia([]);
+    setStats(null);
+    setHealth(null);
+    setMode('demo');
+    setActiveTab('gallery');
+    setLoadingData(false);
+    setLoadError('');
+  }, []);
+
   const handleLogout = useCallback(() => {
     clearAuthToken();
     setToken('');
     setUser(null);
-    setAccounts([]);
-    setMedia([]);
-    setStats(null);
-    setLoadError('');
+    resetSessionState();
     setAuthChecking(false);
-  }, []);
+  }, [resetSessionState]);
 
   const handlePinRequired = useCallback(() => {
     setPinUnlocked(false);
@@ -162,12 +171,41 @@ export default function App() {
     };
   }, [pinChecking, pinUnlocked, loadAll]);
 
+  // Keep multi-tab sessions isolated if JWT changes or clears in another tab
+  useEffect(() => {
+    function handleStorageChange(e) {
+      if (e.key !== null && e.key !== 'pv_token') return;
+      const latestToken = getAuthToken();
+      if (!latestToken) {
+        handleLogout();
+        return;
+      }
+      if (latestToken !== token) {
+        resetSessionState();
+        setUser(null);
+        setToken(latestToken);
+        setAuthChecking(true);
+        fetchCurrentUser()
+          .then((meRes) => {
+            setUser(meRes.user);
+            return loadAll();
+          })
+          .catch(() => {})
+          .finally(() => setAuthChecking(false));
+      }
+    }
+    window.addEventListener('storage', handleStorageChange);
+    return () => window.removeEventListener('storage', handleStorageChange);
+  }, [token, handleLogout, resetSessionState, loadAll]);
+
   function handlePinUnlocked(pinToken) {
     setPinToken(pinToken);
     setPinUnlocked(true);
   }
 
   function handleAuthSuccess({ token: nextToken, user: nextUser }) {
+    clearUserSessionData();
+    resetSessionState();
     setAuthToken(nextToken);
     setToken(nextToken);
     setUser(nextUser);
@@ -312,6 +350,7 @@ export default function App() {
 
         {activeTab === 'gallery' && (
           <GalleryView
+            key={`gallery-${user.id}`}
             media={media}
             vaults={vaults}
             vaultById={vaultById}
@@ -326,6 +365,7 @@ export default function App() {
 
         {activeTab === 'device' && (
           <DeviceGalleryView
+            key={`device-${user.id}`}
             cloudMedia={media}
             vaults={vaults}
             onBackupComplete={loadAll}
@@ -334,6 +374,7 @@ export default function App() {
 
         {activeTab === 'storage' && (
           <StorageHub
+            key={`storage-${user.id}`}
             vaults={vaults}
             loading={loadingData}
             onSetActive={handleSetActive}
@@ -344,6 +385,7 @@ export default function App() {
 
         {activeTab === 'sync' && (
           <SmartSyncView
+            key={`sync-${user.id}`}
             vaults={vaults}
             vaultById={vaultById}
             stats={stats}

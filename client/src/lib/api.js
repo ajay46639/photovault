@@ -2,6 +2,7 @@ export const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, ''
 const BASE = `${API_ORIGIN}/api`;
 const TOKEN_KEY = 'pv_token';
 const PIN_TOKEN_KEY = 'pv_pin_token';
+const PRESERVED_PV_KEYS = new Set(['pv_theme', 'pv_pin_token']);
 
 let unauthorizedHandler = null;
 let pinRequiredHandler = null;
@@ -18,8 +19,22 @@ export function setAuthToken(token) {
   }
 }
 
+export function clearUserSessionData({ keepToken = false } = {}) {
+  localStorage.removeItem('pv_user');
+  localStorage.removeItem('pv_local_sha_cache');
+  if (!keepToken) {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+  for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+    const key = localStorage.key(i);
+    if (!key || !key.startsWith('pv_') || PRESERVED_PV_KEYS.has(key)) continue;
+    if (keepToken && key === TOKEN_KEY) continue;
+    localStorage.removeItem(key);
+  }
+}
+
 export function clearAuthToken() {
-  localStorage.removeItem(TOKEN_KEY);
+  clearUserSessionData();
 }
 
 export function getPinToken() {

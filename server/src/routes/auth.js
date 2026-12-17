@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import { env, isDbConfigured } from '../config/env.js';
-import { pool, query } from '../db/pool.js';
+import { query } from '../db/pool.js';
 import { ensureSchema } from '../db/migrate.js';
 import { sendResetOtpEmail } from '../utils/mailer.js';
 import {
@@ -66,43 +66,27 @@ router.post('/register', requireSitePin, async (req, res) => {
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
-    const client = await pool.connect();
+    const existing = await query('SELECT id FROM users WHERE email = $1', [email]);
+    if (existing.rows.length > 0) {
+      return res.status(409).json({ error: 'An account with this email already exists.' });
+    }
 
+    let user;
     try {
-      await client.query('BEGIN');
-      // Prevent concurrent first-user race conditions
-      await client.query('LOCK TABLE users IN EXCLUSIVE MODE');
-
-      const existing = await client.query('SELECT id FROM users WHERE email = $1', [email]);
-      if (existing.rows.length > 0) {
-        await client.query('ROLLBACK');
-        return res.status(409).json({ error: 'An account with this email already exists.' });
-      }
-
-      const countRes = await client.query('SELECT COUNT(*)::int AS count FROM users');
-      const isFirstUser = countRes.rows[0].count === 0;
-
-      const inserted = await client.query(
+      const inserted = await query(
         'INSERT INTO users (email, password_hash) VALUES ($1, $2) RETURNING id, email, created_at',
         [email, passwordHash]
       );
-      const user = inserted.rows[0];
-
-      // First registered user claims any legacy single-user records
-      if (isFirstUser) {
-        await client.query('UPDATE accounts SET user_id = $1 WHERE user_id IS NULL', [user.id]);
-        await client.query('UPDATE media_items SET user_id = $1 WHERE user_id IS NULL', [user.id]);
+      user = inserted.rows[0];
+    } catch (insertErr) {
+      if (insertErr.code === '23505') {
+        return res.status(409).json({ error: 'An account with this email already exists.' });
       }
-
-      await client.query('COMMIT');
-      const token = signUserToken(user);
-      return res.status(201).json({ token, user });
-    } catch (txErr) {
-      await client.query('ROLLBACK').catch(() => {});
-      throw txErr;
-    } finally {
-      client.release();
+      throw insertErr;
     }
+
+    const token = signUserToken(user);
+    return res.status(201).json({ token, user });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

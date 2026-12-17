@@ -89,6 +89,75 @@ export async function ensureSchema() {
     await query('CREATE INDEX IF NOT EXISTS idx_media_user ON media_items(user_id);');
     await query('CREATE INDEX IF NOT EXISTS idx_media_hash ON media_items(sha256_hash);');
     await query('CREATE INDEX IF NOT EXISTS idx_media_account ON media_items(account_id);');
+
+    // Backfill legacy user_id IS NULL rows to primary owner only (never delete)
+    const ownerEmail = (process.env.PRIMARY_OWNER_EMAIL || 'opajay46639@gmail.com')
+      .trim()
+      .toLowerCase();
+
+    const { rows: nullCounts } = await query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM accounts WHERE user_id IS NULL) AS null_accounts,
+        (SELECT COUNT(*)::int FROM media_items WHERE user_id IS NULL) AS null_media
+    `);
+    const hasNullRows = nullCounts[0].null_accounts > 0 || nullCounts[0].null_media > 0;
+
+    if (hasNullRows) {
+      const { rows: ownerRows } = await query(
+        'SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1',
+        [ownerEmail]
+      );
+
+      if (ownerRows.length > 0) {
+        const ownerId = ownerRows[0].id;
+        await query(
+          `UPDATE accounts a
+           SET user_id = $1
+           WHERE a.user_id IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM accounts existing
+               WHERE existing.user_id = $1 AND LOWER(existing.email) = LOWER(a.email)
+             )`,
+          [ownerId]
+        );
+        await query(
+          `UPDATE media_items m
+           SET user_id = $1
+           WHERE m.user_id IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM media_items existing
+               WHERE existing.user_id = $1 AND existing.sha256_hash = m.sha256_hash
+             )`,
+          [ownerId]
+        );
+      } else {
+        console.warn(
+          `[migrate] Primary owner "${ownerEmail}" not found in users table; skipping reassignment of ${nullCounts[0].null_accounts} accounts and ${nullCounts[0].null_media} media_items (no rows deleted).`
+        );
+      }
+    }
+
+    const { rows: remCounts } = await query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM accounts WHERE user_id IS NULL) AS rem_accounts,
+        (SELECT COUNT(*)::int FROM media_items WHERE user_id IS NULL) AS rem_media
+    `);
+
+    if (remCounts[0].rem_accounts === 0) {
+      await query('ALTER TABLE accounts ALTER COLUMN user_id SET NOT NULL;');
+    } else {
+      console.warn(
+        `[migrate] Skipped NOT NULL on accounts.user_id because ${remCounts[0].rem_accounts} row(s) still have user_id IS NULL.`
+      );
+    }
+
+    if (remCounts[0].rem_media === 0) {
+      await query('ALTER TABLE media_items ALTER COLUMN user_id SET NOT NULL;');
+    } else {
+      console.warn(
+        `[migrate] Skipped NOT NULL on media_items.user_id because ${remCounts[0].rem_media} row(s) still have user_id IS NULL.`
+      );
+    }
   })().catch((err) => {
     schemaPromise = null;
     throw err;
