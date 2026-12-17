@@ -44,6 +44,7 @@ export default function MediaViewerModal({
   const [zoom, setZoom] = useState({ scale: 1, x: 0, y: 0 });
   const [swipeOffset, setSwipeOffset] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
+  const [isZoomGesture, setIsZoomGesture] = useState(false);
   const [busyAction, setBusyAction] = useState(''); // '' | 'share' | 'download' | 'backup'
 
   const detailsOpen =
@@ -68,32 +69,79 @@ export default function MediaViewerModal({
     pinchStartScale: 1,
     moved: false,
   });
+  const swipeOffsetRef = useRef(0);
+  const slideDirectionRef = useRef(0); // -1 = from left (prev), +1 = from right (next)
+  const videoRef = useRef(null);
   const lastTapTimeRef = useRef(0);
   const singleTapTimerRef = useRef(null);
 
-  // Reset zoom and swipe whenever item changes
+  const pauseAndResetVideo = useCallback(() => {
+    const vid = videoRef.current;
+    if (vid) {
+      try {
+        vid.pause();
+        vid.currentTime = 0;
+      } catch {
+        // Ignore media reset errors
+      }
+    }
+  }, []);
+
+  // Reset zoom and animate slide-in whenever item changes
   useEffect(() => {
     setZoom({ scale: 1, x: 0, y: 0 });
-    setSwipeOffset(0);
+    setIsZoomGesture(false);
+
+    const dir = slideDirectionRef.current;
+    slideDirectionRef.current = 0;
+    if (dir !== 0) {
+      const startX = dir > 0 ? 140 : -140;
+      setIsDragging(true);
+      swipeOffsetRef.current = startX;
+      setSwipeOffset(startX);
+      const raf = requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          setIsDragging(false);
+          swipeOffsetRef.current = 0;
+          setSwipeOffset(0);
+        });
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+
     setIsDragging(false);
+    swipeOffsetRef.current = 0;
+    setSwipeOffset(0);
   }, [currentIndex]);
 
   useEffect(() => {
     return () => {
+      pauseAndResetVideo();
       if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
     };
-  }, []);
+  }, [pauseAndResetVideo]);
 
   const canPrev = currentIndex > 0;
   const canNext = items && currentIndex < items.length - 1;
 
   const goPrev = useCallback(() => {
-    if (canPrev) onChangeIndex(currentIndex - 1);
-  }, [canPrev, currentIndex, onChangeIndex]);
+    if (!canPrev) return;
+    pauseAndResetVideo();
+    slideDirectionRef.current = -1;
+    onChangeIndex(currentIndex - 1);
+  }, [canPrev, currentIndex, onChangeIndex, pauseAndResetVideo]);
 
   const goNext = useCallback(() => {
-    if (canNext) onChangeIndex(currentIndex + 1);
-  }, [canNext, currentIndex, onChangeIndex]);
+    if (!canNext) return;
+    pauseAndResetVideo();
+    slideDirectionRef.current = 1;
+    onChangeIndex(currentIndex + 1);
+  }, [canNext, currentIndex, onChangeIndex, pauseAndResetVideo]);
+
+  const handleClose = useCallback(() => {
+    pauseAndResetVideo();
+    onClose();
+  }, [onClose, pauseAndResetVideo]);
 
   useEffect(() => {
     if (!currentItem) return;
@@ -105,7 +153,7 @@ export default function MediaViewerModal({
       }
       if (e.key === 'Escape') {
         if (detailsOpen) setDetailsOpen(false);
-        else onClose();
+        else handleClose();
       } else if (!detailsOpen) {
         if (e.key === 'ArrowLeft') goPrev();
         else if (e.key === 'ArrowRight') goNext();
@@ -113,7 +161,7 @@ export default function MediaViewerModal({
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentItem, detailsOpen, goNext, goPrev, onClose, setDetailsOpen]);
+  }, [currentItem, detailsOpen, goNext, goPrev, handleClose, setDetailsOpen]);
 
   if (!currentItem || !descriptor) return null;
 
@@ -151,13 +199,24 @@ export default function MediaViewerModal({
 
   function handleTouchStart(e) {
     if (detailsOpen) return;
-    if (e.target.closest('button, a, video')) return;
+    if (e.target.closest('button, a')) return;
+
+    // Allow native scrub bar at the very bottom of <video controls>, but capture swipes everywhere else
+    const videoEl = e.target.closest('video');
+    if (videoEl && e.touches.length === 1) {
+      const rect = videoEl.getBoundingClientRect();
+      if (e.touches[0].clientY >= rect.bottom - 52) {
+        touchRef.current.mode = null;
+        return;
+      }
+    }
 
     if (e.touches.length === 2 && isImage) {
       if (singleTapTimerRef.current) {
         clearTimeout(singleTapTimerRef.current);
         singleTapTimerRef.current = null;
       }
+      setIsZoomGesture(true);
       touchRef.current = {
         ...touchRef.current,
         mode: 'pinch',
@@ -170,8 +229,10 @@ export default function MediaViewerModal({
 
     if (e.touches.length === 1) {
       const t = e.touches[0];
+      const zoomedIn = zoom.scale > 1.02;
+      if (zoomedIn) setIsZoomGesture(true);
       touchRef.current = {
-        mode: zoom.scale > 1.05 ? 'pan' : 'tap',
+        mode: zoomedIn ? 'pan' : 'tap',
         startX: t.clientX,
         startY: t.clientY,
         startTime: Date.now(),
@@ -187,6 +248,7 @@ export default function MediaViewerModal({
   function handleTouchMove(e) {
     if (detailsOpen) return;
     const state = touchRef.current;
+    if (!state.mode) return;
 
     if (state.mode === 'pinch' && e.touches.length === 2 && isImage) {
       const dist = getTouchDistance(e.touches[0], e.touches[1]);
@@ -208,7 +270,7 @@ export default function MediaViewerModal({
       state.moved = true;
     }
 
-    if (state.mode === 'pan' && zoom.scale > 1.05) {
+    if (state.mode === 'pan' && zoom.scale > 1.02) {
       const maxOffset = 220 * (zoom.scale - 1);
       setZoom((prev) => ({
         ...prev,
@@ -218,7 +280,9 @@ export default function MediaViewerModal({
       return;
     }
 
+    // Only swipe between items when zoom scale is 1
     if (
+      zoom.scale <= 1.02 &&
       (state.mode === 'tap' || state.mode === 'swipe') &&
       items.length > 1 &&
       Math.abs(dx) > 10 &&
@@ -227,32 +291,43 @@ export default function MediaViewerModal({
       state.mode = 'swipe';
       setIsDragging(true);
       const atBoundary = (dx > 0 && !canPrev) || (dx < 0 && !canNext);
-      setSwipeOffset(atBoundary ? dx * 0.25 : dx);
+      const offset = atBoundary ? dx * 0.25 : dx;
+      swipeOffsetRef.current = offset;
+      setSwipeOffset(offset);
     }
   }
 
   function handleTouchEnd(e) {
     const state = touchRef.current;
     if (state.mode === 'swipe') {
+      const currentOffset = swipeOffsetRef.current;
       const elapsed = Math.max(1, Date.now() - state.startTime);
-      const velocity = Math.abs(swipeOffset) / elapsed;
-      const shouldCommit = Math.abs(swipeOffset) > 55 || (velocity > 0.45 && Math.abs(swipeOffset) > 25);
+      const velocity = Math.abs(currentOffset) / elapsed;
+      const shouldCommit =
+        Math.abs(currentOffset) > 50 || (velocity > 0.4 && Math.abs(currentOffset) > 20);
 
+      let navigated = false;
       if (shouldCommit) {
-        if (swipeOffset < 0 && canNext) {
+        if (currentOffset < 0 && canNext) {
           goNext();
-        } else if (swipeOffset > 0 && canPrev) {
+          navigated = true;
+        } else if (currentOffset > 0 && canPrev) {
           goPrev();
+          navigated = true;
         }
       }
-      setIsDragging(false);
-      setSwipeOffset(0);
+      if (!navigated) {
+        setIsDragging(false);
+        swipeOffsetRef.current = 0;
+        setSwipeOffset(0);
+      }
       touchRef.current.mode = null;
       return;
     }
 
-    if (state.mode === 'pinch') {
-      if (zoom.scale <= 1.05) {
+    if (state.mode === 'pinch' || state.mode === 'pan') {
+      setIsZoomGesture(false);
+      if (zoom.scale <= 1.02) {
         setZoom({ scale: 1, x: 0, y: 0 });
       }
       touchRef.current.mode = null;
@@ -262,6 +337,14 @@ export default function MediaViewerModal({
     if (!state.moved && e.changedTouches.length === 1) {
       handleStageTap(e);
     }
+    touchRef.current.mode = null;
+  }
+
+  function handleTouchCancel() {
+    setIsDragging(false);
+    setIsZoomGesture(false);
+    swipeOffsetRef.current = 0;
+    setSwipeOffset(0);
     touchRef.current.mode = null;
   }
 
@@ -291,7 +374,7 @@ export default function MediaViewerModal({
         <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             aria-label="Close viewer"
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-md transition hover:bg-white/20 active:scale-95"
           >
@@ -331,7 +414,9 @@ export default function MediaViewerModal({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        className="relative flex flex-1 touch-none items-center justify-center overflow-hidden"
+        onTouchCancel={handleTouchCancel}
+        style={{ touchAction: zoom.scale > 1.02 ? 'none' : 'pan-y' }}
+        className="relative flex flex-1 items-center justify-center overflow-hidden overscroll-x-contain"
       >
         {/* Desktop Prev Arrow */}
         {canPrev && (
@@ -366,21 +451,20 @@ export default function MediaViewerModal({
               draggable={false}
               style={{
                 transform: `translate3d(${zoom.x}px, ${zoom.y}px, 0) scale(${zoom.scale})`,
-                transition:
-                  touchRef.current.mode === 'pinch' || touchRef.current.mode === 'pan'
-                    ? 'none'
-                    : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+                transition: isZoomGesture
+                  ? 'none'
+                  : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
               }}
               className="max-h-full max-w-full select-none object-contain"
             />
           ) : isVideo ? (
             <video
+              ref={videoRef}
               key={descriptor.key || currentIndex}
               src={descriptor.src}
               controls
               autoPlay
               playsInline
-              onClick={(e) => e.stopPropagation()}
               className="max-h-[80vh] max-w-full rounded-xl bg-black shadow-2xl"
             />
           ) : (
