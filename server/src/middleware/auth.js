@@ -1,10 +1,5 @@
-import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
-
-function getPinVersion() {
-  return crypto.createHash('sha256').update(env.sitePin).digest('hex').slice(0, 12);
-}
 
 export function signUserToken(user) {
   return jwt.sign(
@@ -12,37 +7,6 @@ export function signUserToken(user) {
     env.jwtSecret,
     { expiresIn: '7d' }
   );
-}
-
-export function signPinToken() {
-  return jwt.sign(
-    { purpose: 'site_pin', pinVersion: getPinVersion() },
-    env.jwtSecret,
-    { expiresIn: '7d' }
-  );
-}
-
-export function isPinTokenValid(pinToken) {
-  if (!env.sitePin) return true;
-  if (!pinToken || typeof pinToken !== 'string') return false;
-  try {
-    const payload = jwt.verify(pinToken, env.jwtSecret);
-    return payload.purpose === 'site_pin' && payload.pinVersion === getPinVersion();
-  } catch {
-    return false;
-  }
-}
-
-export function requireSitePin(req, res, next) {
-  if (!env.sitePin) return next();
-  const pinToken = req.headers['x-site-pin-token'];
-  if (!isPinTokenValid(typeof pinToken === 'string' ? pinToken.trim() : '')) {
-    return res.status(403).json({
-      error: 'Site access PIN required',
-      code: 'PIN_REQUIRED',
-    });
-  }
-  next();
 }
 
 /**

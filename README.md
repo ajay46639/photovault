@@ -39,7 +39,7 @@ Every Google account comes with 15 GB of free storage—and once you hit that ce
 - **Direct-to-Drive Resumable Uploads:** File bytes never pass through the Render backend. The browser hashes files locally with Web Crypto (`SHA-256`), asks the backend for a CORS-enabled Google Drive resumable session URL, and streams 8 MB chunks directly from the browser/phone to Google Drive—completely bypassing Render's 512 MB RAM and bandwidth caps for 20+ GB Takeout uploads.
 - **Client-Side SHA-256 Deduplication:** Duplicate photos, videos, and files are detected *before* a single byte leaves your device, preventing wasted storage across all linked vaults.
 - **Dynamic Per-Account Rollover:** Instead of brittle hardcoded thresholds, PhotoVault inspects each vault's real `storageQuota.limit` and applies a 5% safety buffer (capped at 500 MB), rolling over seamlessly across 5 GB, 15 GB, 1 TB, and 5 TB+ accounts.
-- **Multi-User Tenant Isolation & PIN Security:** Protected by bcrypt + JWT authentication, per-user scoped PostgreSQL queries, and an optional environment-configurable 6-digit site access PIN (`SITE_PIN`).
+- **Multi-User Tenant Isolation & AP Master Vault Guard:** Protected by bcrypt + JWT authentication, per-user scoped PostgreSQL queries, and remote app access control via AP Master Vault (`ACCESS_CONTROL_URL` / `APP_ID`).
 
 ### Built With & Credits
 
@@ -96,7 +96,8 @@ Copy `server/.env.example` to `server/.env` and fill in your keys:
 PORT=5000
 CLIENT_URL=http://localhost:5173
 JWT_SECRET=replace-with-a-long-random-secret
-SITE_PIN=123456
+ACCESS_CONTROL_URL=https://project-admin-ashen.vercel.app
+APP_ID=photovault
 
 # Neon PostgreSQL connection string
 DATABASE_URL=postgresql://user:password@ep-example.neon.tech/neondb?sslmode=require

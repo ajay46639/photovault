@@ -1,10 +1,28 @@
 export const API_ORIGIN = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 const BASE = `${API_ORIGIN}/api`;
+
+export const ACCESS_CONTROL_URL = (
+  import.meta.env.VITE_ACCESS_CONTROL_URL ||
+  import.meta.env.NEXT_PUBLIC_ACCESS_CONTROL_URL ||
+  'https://project-admin-ashen.vercel.app'
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+export const ACCESS_APP_ID = (
+  import.meta.env.VITE_APP_ID ||
+  import.meta.env.NEXT_PUBLIC_APP_ID ||
+  'photovault'
+).trim();
+
 const TOKEN_KEY = 'pv_token';
 const USER_CACHE_KEY = 'pv_user';
 const CLOUD_CACHE_KEY = 'pv_cloud_cache_v1';
-const PIN_TOKEN_KEY = 'pv_pin_token';
-const PRESERVED_PV_KEYS = new Set(['pv_theme', 'pv_pin_token']);
+const ACCESS_PIN_KEY = 'pv_access_pin';
+const LEGACY_PIN_TOKEN_KEY = 'pv_pin_token';
+const PRESERVED_PV_KEYS = new Set(['pv_theme']);
+
+let inMemoryAccessPin = '';
 
 let unauthorizedHandler = null;
 let pinRequiredHandler = null;
@@ -83,6 +101,7 @@ export function clearUserSessionData({ keepToken = false } = {}) {
   localStorage.removeItem(USER_CACHE_KEY);
   localStorage.removeItem(CLOUD_CACHE_KEY);
   localStorage.removeItem('pv_local_sha_cache');
+  localStorage.removeItem(LEGACY_PIN_TOKEN_KEY);
   if (!keepToken) {
     localStorage.removeItem(TOKEN_KEY);
   }
@@ -98,20 +117,36 @@ export function clearAuthToken() {
   clearUserSessionData();
 }
 
-export function getPinToken() {
-  return localStorage.getItem(PIN_TOKEN_KEY) || '';
-}
-
-export function setPinToken(token) {
-  if (token) {
-    localStorage.setItem(PIN_TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(PIN_TOKEN_KEY);
+export function getAccessPin() {
+  if (inMemoryAccessPin) return inMemoryAccessPin;
+  try {
+    return sessionStorage.getItem(ACCESS_PIN_KEY) || '';
+  } catch {
+    return '';
   }
 }
 
-export function clearPinToken() {
-  localStorage.removeItem(PIN_TOKEN_KEY);
+export function setAccessPin(pin) {
+  const clean = typeof pin === 'string' ? pin.trim() : '';
+  inMemoryAccessPin = clean;
+  try {
+    if (clean) {
+      sessionStorage.setItem(ACCESS_PIN_KEY, clean);
+    } else {
+      sessionStorage.removeItem(ACCESS_PIN_KEY);
+    }
+  } catch {
+    // Ignore sessionStorage errors
+  }
+}
+
+export function clearAccessPin() {
+  inMemoryAccessPin = '';
+  try {
+    sessionStorage.removeItem(ACCESS_PIN_KEY);
+  } catch {
+    // Ignore sessionStorage errors
+  }
 }
 
 export function setUnauthorizedHandler(fn) {
@@ -126,9 +161,9 @@ async function requestJson(path, options = {}, fallbackError = 'Request failed')
   const { skipAuth = false, timeoutMs = 0, headers: customHeaders, ...fetchOptions } = options;
   const headers = new Headers(customHeaders || {});
 
-  const pinToken = getPinToken();
-  if (pinToken && !headers.has('X-Site-Pin-Token')) {
-    headers.set('X-Site-Pin-Token', pinToken);
+  const accessPin = getAccessPin();
+  if (accessPin && !headers.has('x-access-pin')) {
+    headers.set('x-access-pin', accessPin);
   }
 
   const token = !skipAuth ? getAuthToken() : '';
@@ -184,8 +219,8 @@ async function requestJson(path, options = {}, fallbackError = 'Request failed')
       clearAuthToken();
       unauthorizedHandler?.();
     }
-    if (res.status === 403 && data?.code === 'PIN_REQUIRED') {
-      clearPinToken();
+    if (res.status === 403 && (data?.code === 'PIN_REQUIRED' || data?.code === 'ACCESS_LOCKED')) {
+      clearAccessPin();
       pinRequiredHandler?.();
     }
     const err = new Error(data?.error || data?.message || `${fallbackError} (HTTP ${res.status})`);
@@ -197,22 +232,45 @@ async function requestJson(path, options = {}, fallbackError = 'Request failed')
   return data ?? {};
 }
 
-// Site PIN gate endpoints
-export async function fetchPinStatus() {
-  return requestJson('/auth/pin-status', { skipAuth: true }, 'Failed to check site PIN status');
+// AP Master Vault access-control endpoints (fail closed)
+export async function checkRemoteAccess() {
+  try {
+    const res = await fetch(
+      `${ACCESS_CONTROL_URL}/api/check-access?app=${encodeURIComponent(ACCESS_APP_ID)}`,
+      {
+        method: 'GET',
+        cache: 'no-store',
+      }
+    );
+    if (!res.ok) {
+      return { isLocked: true, failed: true };
+    }
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data.isLocked !== 'boolean') {
+      return { isLocked: true, failed: true };
+    }
+    return { isLocked: data.isLocked, failed: false };
+  } catch {
+    return { isLocked: true, failed: true };
+  }
 }
 
-export async function verifySitePin(pin) {
-  return requestJson(
-    '/auth/verify-pin',
-    {
-      method: 'POST',
-      skipAuth: true,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin }),
-    },
-    'PIN verification failed'
-  );
+export async function verifyRemotePin(pin) {
+  const cleanPin = typeof pin === 'string' ? pin.trim() : '';
+  const res = await fetch(`${ACCESS_CONTROL_URL}/api/verify-pin`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      appId: ACCESS_APP_ID,
+      pin: cleanPin,
+    }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data?.valid !== true) {
+    throw new Error(data?.error || 'Invalid access PIN.');
+  }
+  return { valid: true };
 }
 
 // Auth endpoints

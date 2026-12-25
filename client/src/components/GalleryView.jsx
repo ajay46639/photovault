@@ -24,7 +24,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { API_ORIGIN, getAuthToken } from '../lib/api.js';
+import { API_ORIGIN, getAccessPin, getAuthToken } from '../lib/api.js';
 import {
   downloadCloudFile,
   shareCloudFile,
@@ -236,7 +236,11 @@ export default function GalleryView({
   const toastTimerRef = useRef(null);
 
   const authToken = getAuthToken();
-  const tokenQuery = authToken ? `?token=${encodeURIComponent(authToken)}` : '';
+  const accessPin = getAccessPin();
+  const queryParts = [];
+  if (authToken) queryParts.push(`token=${encodeURIComponent(authToken)}`);
+  if (accessPin) queryParts.push(`accessPin=${encodeURIComponent(accessPin)}`);
+  const tokenQuery = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
   const showVaultBadge = filterAccountId === 0;
 
   const showToast = useCallback((msg) => {

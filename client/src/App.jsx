@@ -9,6 +9,8 @@ import DeviceGalleryView from './components/DeviceGalleryView.jsx';
 import StorageHub from './components/StorageHub.jsx';
 import SmartSyncView from './components/SmartSyncView.jsx';
 import {
+  checkRemoteAccess,
+  clearAccessPin,
   clearAuthToken,
   clearUserSessionData,
   deleteMediaItem,
@@ -16,22 +18,22 @@ import {
   fetchCurrentUser,
   fetchHealth,
   fetchMedia,
-  fetchPinStatus,
   fetchSyncStats,
+  getAccessPin,
   getAuthToken,
   getCachedCloudData,
   getCachedUser,
-  getPinToken,
   moveMediaItem,
   refreshAccountQuotas,
   renameMediaItem,
+  setAccessPin,
   setActiveAccount,
   setAuthToken,
   setCachedCloudData,
   setCachedUser,
   setPinRequiredHandler,
-  setPinToken,
   setUnauthorizedHandler,
+  verifyRemotePin,
 } from './lib/api.js';
 import { applyTheme, getInitialTheme } from './lib/theme.js';
 import { buildVaultMap } from './lib/vaults.js';
@@ -95,11 +97,10 @@ export default function App() {
     () => (initialCachedUser ? getCachedCloudData(initialCachedUser.id) : null),
     [initialCachedUser]
   );
-  const hasCachedPin = useMemo(() => Boolean(getPinToken()), []);
-
   const [theme, setTheme] = useState(() => getInitialTheme());
-  const [pinChecking, setPinChecking] = useState(() => !isNative && !hasCachedPin);
-  const [pinUnlocked, setPinUnlocked] = useState(() => hasCachedPin);
+  const [pinChecking, setPinChecking] = useState(true);
+  const [accessLocked, setAccessLocked] = useState(true);
+  const [pinUnlocked, setPinUnlocked] = useState(false);
 
   const [token, setToken] = useState(() => initialToken);
   const [user, setUser] = useState(() => initialCachedUser);
@@ -194,13 +195,19 @@ export default function App() {
 
   const handleLogout = useCallback(() => {
     clearAuthToken();
+    if (accessLocked) {
+      clearAccessPin();
+      setPinUnlocked(false);
+    }
     setToken('');
     setUser(null);
     resetSessionState();
     setAuthChecking(false);
-  }, [resetSessionState]);
+  }, [accessLocked, resetSessionState]);
 
   const handlePinRequired = useCallback(() => {
+    clearAccessPin();
+    setAccessLocked(true);
     setPinUnlocked(false);
   }, []);
 
@@ -257,27 +264,42 @@ export default function App() {
     }
   }, []);
 
-  // Step 1: Check 6-digit site access PIN status in the background (non-blocking when cached or native)
+  // Step 1: On initial mount (before rendering the gate), check AP Master Vault access status (fail closed)
   useEffect(() => {
     let cancelled = false;
-    async function checkPin() {
+    async function checkAccessGate() {
       try {
-        const status = await withWarmupRetry(() => fetchPinStatus(), {
-          retries: 1,
-          delays: [2000],
-        });
+        const res = await checkRemoteAccess();
         if (cancelled) return;
-        setPinUnlocked(!status.required || Boolean(status.unlocked));
-      } catch {
-        // If backend is unreachable/waking up, never wipe PIN or block native local gallery
-        if (!cancelled) {
+        if (!res.isLocked) {
+          clearAccessPin();
+          setAccessLocked(false);
           setPinUnlocked(true);
+          return;
+        }
+        setAccessLocked(true);
+        const savedPin = getAccessPin();
+        if (savedPin) {
+          try {
+            await verifyRemotePin(savedPin);
+            if (!cancelled) setPinUnlocked(true);
+            return;
+          } catch {
+            clearAccessPin();
+          }
+        }
+        if (!cancelled) setPinUnlocked(false);
+      } catch {
+        // Fail closed on unexpected error
+        if (!cancelled) {
+          setAccessLocked(true);
+          setPinUnlocked(false);
         }
       } finally {
         if (!cancelled) setPinChecking(false);
       }
     }
-    checkPin();
+    checkAccessGate();
     return () => {
       cancelled = true;
     };
@@ -350,8 +372,8 @@ export default function App() {
     return () => window.removeEventListener('storage', handleStorageChange);
   }, [token, isNative, handleLogout, resetSessionState, loadAll]);
 
-  function handlePinUnlocked(pinToken) {
-    setPinToken(pinToken);
+  function handlePinUnlocked(verifiedPin) {
+    setAccessPin(verifiedPin);
     setPinUnlocked(true);
   }
 
@@ -432,18 +454,18 @@ export default function App() {
     return res.item;
   }
 
-  if (!isNative && pinChecking) {
+  if (pinChecking) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
         <div className="flex items-center gap-2.5 text-xs font-medium">
           <Loader2 className="h-4 w-4 animate-spin text-indigo-600 dark:text-indigo-400" />
-          <span>Checking site security...</span>
+          <span>Checking access status...</span>
         </div>
       </div>
     );
   }
 
-  if (!isNative && !pinUnlocked) {
+  if (!pinUnlocked) {
     return (
       <PinGateScreen
         onUnlock={handlePinUnlocked}

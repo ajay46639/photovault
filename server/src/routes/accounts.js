@@ -4,6 +4,7 @@ import { google } from 'googleapis';
 import { env, isDbConfigured, isGoogleConfigured } from '../config/env.js';
 import { query } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
+import { requireAccessGuard } from '../middleware/accessGuard.js';
 import {
   createOAuthClient,
   ensureVaultFolder,
@@ -88,7 +89,7 @@ const DEMO_ACCOUNTS = [
   { id: 4, email: 'ajay.media3@gmail.com', used_bytes: 3865470566, total_bytes: 16106127360, is_active_target: false },
 ];
 
-router.get('/', requireAuth, async (req, res) => {
+router.get('/', requireAccessGuard, requireAuth, async (req, res) => {
   try {
     if (!isDbConfigured()) {
       return res.json({ mode: 'demo', accounts: DEMO_ACCOUNTS });
@@ -106,7 +107,7 @@ router.get('/', requireAuth, async (req, res) => {
   }
 });
 
-router.get('/oauth/url', requireAuth, (req, res) => {
+router.get('/oauth/url', requireAccessGuard, requireAuth, (req, res) => {
   if (!isGoogleConfigured()) {
     return res.status(400).json({
       error: 'GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are not set in server/.env yet.',
@@ -192,7 +193,7 @@ router.get('/oauth/callback', async (req, res) => {
   }
 });
 
-router.post('/:id/set-active', requireAuth, async (req, res) => {
+router.post('/:id/set-active', requireAccessGuard, requireAuth, async (req, res) => {
   try {
     const targetId = Number(req.params.id);
     if (!Number.isInteger(targetId) || targetId <= 0) {
@@ -218,7 +219,7 @@ router.post('/:id/set-active', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/refresh-quotas', requireAuth, async (req, res) => {
+router.post('/refresh-quotas', requireAccessGuard, requireAuth, async (req, res) => {
   try {
     if (!isDbConfigured()) {
       return res.json({ mode: 'demo', accounts: DEMO_ACCOUNTS });
@@ -248,7 +249,7 @@ router.post('/refresh-quotas', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/scan-drive', requireAuth, async (req, res) => {
+router.post('/scan-drive', requireAccessGuard, requireAuth, async (req, res) => {
   try {
     if (!isDbConfigured()) {
       return res.json({ mode: 'demo', newlyIndexed: 0, duplicatesSkipped: 0, totalScanned: 0 });

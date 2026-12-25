@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ShieldCheck, AlertCircle, Loader2, Sun, Moon, KeyRound } from 'lucide-react';
-import { verifySitePin } from '../lib/api.js';
+import { verifyRemotePin } from '../lib/api.js';
 import Footer from './Footer.jsx';
 
 const PIN_LENGTH = 6;
@@ -20,10 +20,10 @@ export default function PinGateScreen({ onUnlock, theme, onToggleTheme, embedded
     setError('');
     setBusy(true);
     try {
-      const data = await verifySitePin(pinString);
-      onUnlock(data.pinToken);
+      await verifyRemotePin(pinString);
+      onUnlock(pinString);
     } catch (err) {
-      setError(err.message || 'Invalid 6-digit access PIN');
+      setError(err.message || 'Invalid access PIN');
       setDigits(Array(PIN_LENGTH).fill(''));
       setTimeout(() => inputRefs.current[0]?.focus(), 20);
     } finally {

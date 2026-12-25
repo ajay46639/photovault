@@ -4,6 +4,7 @@ import { env, isDbConfigured, isGoogleConfigured } from './config/env.js';
 import { query } from './db/pool.js';
 import { ensureSchema } from './db/migrate.js';
 import { requireAuth } from './middleware/auth.js';
+import { requireAccessGuard } from './middleware/accessGuard.js';
 import authRouter from './routes/auth.js';
 import accountsRouter from './routes/accounts.js';
 import mediaRouter from './routes/media.js';
@@ -12,10 +13,15 @@ import pickerRouter from './routes/picker.js';
 
 const app = express();
 
-app.use(cors({ origin: env.clientUrl }));
+app.use(
+  cors({
+    origin: env.clientUrl,
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-access-pin'],
+  })
+);
 app.use(express.json());
 
-app.get('/api/health', async (req, res) => {
+async function healthHandler(req, res) {
   let dbStatus = 'not_configured';
   if (isDbConfigured()) {
     try {
@@ -32,13 +38,16 @@ app.get('/api/health', async (req, res) => {
     googleOAuth: isGoogleConfigured() ? 'configured' : 'not_configured',
     quotaStrategy: 'dynamic_5pct_or_500mb',
   });
-});
+}
 
-app.use('/api/auth', authRouter);
+app.get('/health', healthHandler);
+app.get('/api/health', healthHandler);
+
+app.use('/api/auth', requireAccessGuard, authRouter);
 app.use('/api/accounts', accountsRouter);
-app.use('/api/media', requireAuth, mediaRouter);
-app.use('/api/sync', requireAuth, syncRouter);
-app.use('/api/picker', requireAuth, pickerRouter);
+app.use('/api/media', requireAccessGuard, requireAuth, mediaRouter);
+app.use('/api/sync', requireAccessGuard, requireAuth, syncRouter);
+app.use('/api/picker', requireAccessGuard, requireAuth, pickerRouter);
 
 app.use('/api', (req, res) => {
   res.status(404).json({ error: `API route not found: ${req.method} ${req.originalUrl}` });
@@ -65,5 +74,5 @@ app.listen(env.port, () => {
   console.log(`PhotoVault API listening on port ${env.port}`);
   console.log(`Active CLIENT_URL: ${env.clientUrl}`);
   console.log(`Active GOOGLE_REDIRECT_URI: ${env.googleRedirectUri}`);
-  console.log(`Site PIN protection: ${env.sitePin ? 'enabled' : 'disabled'}`);
+  console.log(`AP Master Vault: ${env.accessControlUrl} (appId: ${env.appId})`);
 });
