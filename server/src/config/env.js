@@ -10,7 +10,8 @@ export const env = {
     process.env.ACCESS_CONTROL_URL || 'https://project-admin-ashen.vercel.app'
   )
     .trim()
-    .replace(/\/+$/, ''),
+    .replace(/\/+$/, '')
+    .replace(/\/api$/, ''),
   appId: (process.env.APP_ID || 'photovault').trim(),
   googleClientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
   googleClientSecret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
